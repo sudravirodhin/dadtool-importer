@@ -1,16 +1,26 @@
-# dadtool — offline beat-sync & song importer for *Dead as Disco*
+<div align="center">
+  <h1>dadtool-importer</h1>
+  <p><i>Offline beat-sync, end-to-end song importer, procedural challenges &amp; synced lyrics CLI for <b>Dead as Disco</b></i></p>
+  <p>
+    <a href="#companion-mod">Companion Mod</a> ·
+    <a href="#what-it-does">What It Does</a> ·
+    <a href="#setup">Setup</a> ·
+    <a href="#usage">Usage</a> ·
+    <a href="#how-it-works">How It Works</a> ·
+    <a href="#project-layout">Layout</a> ·
+    <a href="FORMAT.md">Save Format</a>
+  </p>
+</div>
 
-> [!IMPORTANT]
-> **AI Assistance Disclosure & Disclaimer**
-> This project was developed with the assistance of an AI Large Language Model (LLM). It is a purely personal, non-profit project built for fun to speed up development and make it easier to enjoy the game. If you are not comfortable using software that has been touched or written with the help of AI, please do not proceed.
+---
 
-A Windows CLI that analyzes a track's beat **offline** and writes the sync data
+A Windows CLI (`dadtool`) that analyzes a track's beat **offline** and writes the sync data
 **straight into *Dead as Disco*'s per-song save metadata** — so you never have to use the
 in-game tap-calibration tool. It can also import songs end to end (transcode →
 auto-named → loudness-normalized → beat-synced), making the in-game importer optional.
 
 While the game has its own built-in auto-BPM estimation and manual tap-calibration,
-**dadtool** handles beat tracking externally with significantly higher precision (using
+**dadtool-importer** handles beat tracking externally with significantly higher precision (using
 transformer neural nets and drift-criterion multi-tempo section fitting). It also integrates
 directly with the companion [Marquee HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)
 by fetching and generating synced `.lrc` lyrics with optional Romaji transliteration.
@@ -361,12 +371,17 @@ overrides.json           per-song pinned fixes
 - `madmom` was evaluated but has no Windows wheel / conda-forge build; beat_this is more
   accurate and pip-installable.
 
-## License
+---
 
-Released under the **MIT License** — see [LICENSE](LICENSE). *Dead as Disco* is a
-trademark of Brain Jar Games; this project is not affiliated with or endorsed by them.
+## Development Methodology, AI Disclosure & Credits
 
-## Credits
+**Credits:**
+- [beat_this](https://github.com/CPJKU/beat_this) (CPJKU) · librosa · ffmpeg (via `imageio-ffmpeg`) · [AcoustID](https://acoustid.org) + Chromaprint · MusicBrainz · `faster-whisper` · `pykakasi` · `anyascii`.
+- Companion in-game HUD & synced lyrics overlay: **[Marquee (`dadtool-marquee-hud`)](https://github.com/sudravirodhin/dadtool-marquee-hud)**.
 
-[beat_this](https://github.com/CPJKU/beat_this) (CPJKU) · librosa · ffmpeg (via
-imageio-ffmpeg) · [AcoustID](https://acoustid.org) + Chromaprint · MusicBrainz.
+**License:**
+- Released under the **MIT License** — see [`LICENSE`](LICENSE).
+- *Dead as Disco* is a trademark of Brain Jar Games; this project is an unofficial, fan-made tool and is not affiliated with or endorsed by them.
+
+> **Disclosure — AI-Assisted Development:**  
+> AI / LLMs were used in the development of this tool. I'm a developer by trade and worked on this with an LLM in my free time alongside hours of testing and polish. Included here for transparency — the full source, reverse-engineered format spec, and safety gates are open to inspect.
