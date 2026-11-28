@@ -25,6 +25,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -220,81 +222,191 @@ def _read_queue(out: Path) -> list[dict]:
     return [v[1] for v in best.values()]
 
 
-def _find_fmod_bank(key: str) -> Path | None:
-    """Find the .streams.bank file for a built-in song key (e.g. PS_ED_Versus_145)."""
-    if not key.startswith("PS_"):
-        return None
-    bank_name = "MX_" + key[3:]
-    cfg = _cfg()
-    game_install_dir = cfg.get("game_install_dir")
+_FSB5_PATCHED = False
+_FMOD_INDEX_CACHE: dict[str, list[tuple[Path, list[tuple[int, str, float]]]]] = {}
+_NON_VOCAL_STEM_TOKENS = {
+    "inst", "novox", "drums", "bass", "gtrs", "gits", "syn", "synhi", "synbs",
+    "other", "extras", "bs", "dr",
+}
+
+
+def _fmod_banks_dir() -> Path | None:
+    game_install_dir = _cfg().get("game_install_dir")
     if not game_install_dir:
         return None
-    bank_path = Path(game_install_dir) / "Pagoda" / "Content" / "FMOD" / "Banks" / "Desktop" / f"{bank_name}.streams.bank"
-    if bank_path.exists():
-        return bank_path
-    return None
+    bdir = Path(game_install_dir) / "Pagoda" / "Content" / "FMOD" / "Banks" / "Desktop"
+    return bdir if bdir.exists() else None
 
 
-def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str) -> Path:
-    """Extract the primary audio stream from an FMOD bank to a temp file in temp_dir.
-    Monkeypatches fsb5 dynamically to resolve libvorbis and libogg dependencies
-    using the game's built-in DLLs.
-    """
-    import os
-    import sys
+def _ensure_fsb5_loaded() -> None:
+    """Monkeypatch fsb5 once to preload the game's bundled libogg_64/libvorbis_64 DLLs."""
+    global _FSB5_PATCHED
+    if _FSB5_PATCHED:
+        return
     import ctypes
 
-    # Preload DLLs from game's Engine directory
-    cfg = _cfg()
-    game_install_dir = cfg.get("game_install_dir")
+    game_install_dir = _cfg().get("game_install_dir")
     if game_install_dir:
         game_dir = Path(game_install_dir)
         vorbis_dll = game_dir / "Engine" / "Binaries" / "ThirdParty" / "Vorbis" / "Win64" / "VS2015" / "libvorbis_64.dll"
         ogg_dll = game_dir / "Engine" / "Binaries" / "ThirdParty" / "Ogg" / "Win64" / "VS2015" / "libogg_64.dll"
 
-        # Add DLL directories for Windows DLL resolution
-        if sys.platform == 'win32' and hasattr(os, 'add_dll_directory'):
+        if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
             if vorbis_dll.exists():
                 os.add_dll_directory(str(vorbis_dll.parent))
             if ogg_dll.exists():
                 os.add_dll_directory(str(ogg_dll.parent))
 
-        # Preload Ogg DLL so Vorbis can resolve its dependency
         loaded_ogg = None
         if ogg_dll.exists():
             try:
                 loaded_ogg = ctypes.CDLL(str(ogg_dll))
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
 
-        # Patch fsb5.utils.load_lib
         import fsb5.utils
         original_load_lib = fsb5.utils.load_lib
 
         def patched_load_lib(*names):
             for name in names:
-                if name == 'vorbis' and vorbis_dll.exists():
+                if name == "vorbis" and vorbis_dll.exists():
                     try:
                         return ctypes.CDLL(str(vorbis_dll))
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         pass
-                elif name == 'ogg' and ogg_dll.exists():
+                elif name == "ogg" and ogg_dll.exists():
                     if loaded_ogg:
                         return loaded_ogg
                     try:
                         return ctypes.CDLL(str(ogg_dll))
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         pass
             return original_load_lib(*names)
 
         fsb5.utils.load_lib = patched_load_lib
+    _FSB5_PATCHED = True
 
-    # Import fsb5 and extract
+
+def _list_fmod_samples(bank_path: Path) -> list[tuple[int, str, float]]:
+    """Return ``[(index, sample_name, duration_s), ...]`` from a .streams.bank FSB5 header."""
     import fsb5
 
-    with open(bank_path, "rb") as f:
-        data = f.read()
+    data = bank_path.read_bytes()
+    off = data.find(b"FSB5")
+    if off == -1:
+        return []
+    fsb_file = fsb5.FSB5(data[off:])
+    out: list[tuple[int, str, float]] = []
+    for idx, s in enumerate(fsb_file.samples):
+        dur = round(s.samples / s.frequency, 2) if s.frequency else 0.0
+        out.append((idx, s.name or f"sample_{idx}", dur))
+    return out
 
+
+def _fmod_key_tokens(key: str) -> str:
+    """Extract normalized core title tokens from a built-in catalog key."""
+    s = key
+    if s.startswith("PS_"):
+        s = s[3:]
+    if s.startswith(("ED_", "MC_")):
+        s = s[3:]
+    s = re.sub(r"_\d+(?:p\d+)?(?:BPM)?$", "", s, flags=re.I)
+    return _normalize(s)
+
+
+def _select_fmod_sample(samples: list[tuple[int, str, float]], key: str) -> tuple[int, str, float] | None:
+    """Pick the best vocal/full-length sample from a multi-sample FSB5 bank."""
+    if not samples:
+        return None
+    if len(samples) == 1:
+        return samples[0]
+
+    full = [s for s in samples if s[2] >= 60.0]
+    pool = full if full else list(samples)
+
+    def _tokens(name: str) -> set[str]:
+        return set(re.split(r"[^a-z0-9]+", name.lower()))
+
+    vocal_or_mix = [s for s in pool if not (_tokens(s[1]) & _NON_VOCAL_STEM_TOKENS)]
+    if vocal_or_mix:
+        pool = vocal_or_mix
+
+    key_tok = _fmod_key_tokens(key)
+
+    def _score(item: tuple[int, str, float]) -> tuple[int, int, int, int, float, int]:
+        idx, name, dur = item
+        low = name.lower()
+        toks = _tokens(name)
+        exact = 1 if (key_tok and key_tok in _normalize(name)) else 0
+        vox = 1 if (("vox" in toks or "vocals" in toks) and "trimmed" not in toks and "chorus" not in toks) else 0
+        non_loop = 0 if ("intro_lp" in low or low.endswith("_lp")) else 1
+        vm = re.search(r"_v(\d+)\b", low)
+        ver = int(vm.group(1)) if vm else 0
+        return (exact, vox, non_loop, ver, dur, -idx)
+
+    return max(pool, key=_score)
+
+
+def _mx_bank_index(bdir: Path) -> list[tuple[Path, list[tuple[int, str, float]]]]:
+    cache_k = str(bdir)
+    if cache_k not in _FMOD_INDEX_CACHE:
+        entries: list[tuple[Path, list[tuple[int, str, float]]]] = []
+        for bp in sorted(bdir.glob("MX_*.streams.bank")):
+            try:
+                samples = _list_fmod_samples(bp)
+            except Exception:  # noqa: BLE001
+                samples = []
+            if samples:
+                entries.append((bp, samples))
+        _FMOD_INDEX_CACHE[cache_k] = entries
+    return _FMOD_INDEX_CACHE[cache_k]
+
+
+def _find_fmod_source(key: str) -> tuple[Path, int, str, float] | None:
+    """Resolve ``(bank_path, sample_index, sample_name, duration_s)`` for a built-in key."""
+    if not key.startswith("PS_"):
+        return None
+    bdir = _fmod_banks_dir()
+    if not bdir:
+        return None
+
+    candidates = [bdir / f"MX_{key[3:]}.streams.bank"]
+    if key.startswith("PS_ED_"):
+        candidates.append(bdir / f"MX_{key[6:]}.streams.bank")
+
+    for bp in candidates:
+        if bp.exists():
+            sel = _select_fmod_sample(_list_fmod_samples(bp), key)
+            if sel:
+                return (bp, sel[0], sel[1], sel[2])
+
+    # Fallback: scan MX_*.streams.bank sample headers (e.g. PS_Kumbala_140 inside MX_SendMeAnAngel_140)
+    key_tok = _fmod_key_tokens(key)
+    if key_tok and len(key_tok) >= 4:
+        is_ed = key.startswith("PS_ED_")
+        for bp, samples in _mx_bank_index(bdir):
+            if not is_ed and bp.name.startswith("MX_ED_"):
+                continue
+            matched = [s for s in samples if key_tok in _normalize(s[1])]
+            if matched:
+                sel = _select_fmod_sample(matched, key)
+                if sel:
+                    return (bp, sel[0], sel[1], sel[2])
+    return None
+
+
+def _find_fmod_bank(key: str) -> Path | None:
+    """Find the .streams.bank file for a built-in song key (e.g. PS_ED_Versus_145)."""
+    src = _find_fmod_source(key)
+    return src[0] if src else None
+
+
+def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str, sample_index: int = 0) -> Path:
+    """Extract the chosen audio stream from an FMOD bank to a temp file in temp_dir."""
+    _ensure_fsb5_loaded()
+    import fsb5
+
+    data = bank_path.read_bytes()
     fsb_offset = data.find(b"FSB5")
     if fsb_offset == -1:
         raise ValueError("No FSB5 magic header found in bank file")
@@ -302,8 +414,10 @@ def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str) -> Path
     fsb_file = fsb5.FSB5(data[fsb_offset:])
     if not fsb_file.samples:
         raise ValueError("No audio samples found in FMOD bank")
+    if sample_index < 0 or sample_index >= len(fsb_file.samples):
+        raise IndexError(f"Sample index {sample_index} out of range for {bank_path.name} ({len(fsb_file.samples)})")
 
-    sample = fsb_file.samples[0]
+    sample = fsb_file.samples[sample_index]
     audio_data = fsb_file.rebuild_sample(sample)
 
     ext = fsb_file.get_sample_extension()
@@ -317,26 +431,28 @@ def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str) -> Path
 
 def process_queue(out_dir=None, *, include_imported: bool = False, force: bool = False,
                   dry_run: bool = False, allow_running: bool = False, limit: int = 0,
-                  transliterate: bool = False) -> dict:
+                  transliterate: bool = False, fmod_only: bool = False,
+                  keys: list[str] | None = None) -> dict:
     """Process the Marquee catalog (_catalog.jsonl, falling back to legacy _requests.jsonl):
-    fetch LRClib lyrics for BUILT-IN songs (which dadtool can't import). Writes <key>.lrc
-    (synced, RAW timing -- built-ins have no known trim, so the player's F9/F10 fine-tunes)
-    or <key>.miss. Imported songs are skipped (the importer produces those) unless
-    include_imported."""
+    fetch LRClib or FMOD/OST-ASR lyrics for BUILT-IN songs. Writes <key>.lrc or <key>.miss.
+    Imported songs are skipped unless include_imported."""
     out = Path(out_dir) if out_dir else cache_dir()
     if not mod_installed(out):
         raise RuntimeError(f"lyrics target not found ({out}); the Marquee mod isn't installed")
     model = _cfg().get("lyrics_model") or "large-v3"
     st_dirs = _cfg().get("soundtrack_dirs") or []
-    ost_cache = _load_ost_cache()   # {ost_path: worker_data} -> ASR each OST file once, reuse for variants
+    ost_cache = _load_ost_cache()   # {ost_path_or_bank_sample: worker_data}
     eff_transliterate = transliterate or _cfg().get("transliterate_lyrics", False)
     entries = [e for e in _read_queue(out) if include_imported or not e.get("isImported")]
-    todo = [e for e in entries if force or not (
+    wanted = {k.lower() for k in keys} if keys else None
+    if wanted is not None:
+        entries = [e for e in entries if str(e.get("key") or "").lower() in wanted]
+    todo = [e for e in entries if force or wanted is not None or not (
         (out / f"{e.get('key')}.lrc").exists() or (out / f"{e.get('key')}.miss").exists())]
     if limit:
         todo = todo[:limit]
 
-    st_index = _index_soundtrack(st_dirs) if todo else {}
+    st_index = _index_soundtrack(st_dirs) if (todo and not fmod_only) else {}
 
     def _label(e):
         return f"{(e.get('artist') or '?')} - {e.get('title') or e.get('songName') or '?'}"
@@ -345,19 +461,26 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
         rows = []
         for e in todo:
             key = str(e.get("key"))
-            audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs, index=st_index)
-            if audio:
-                label = f"OST:{audio.name}"
+            fmod_src = _find_fmod_source(key)
+            if fmod_src:
+                bp, sidx, sname, sdur = fmod_src
+                label = f"FMOD:{bp.name}[{sidx}:{sname} {sdur:.1f}s]"
+            elif not fmod_only:
+                audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs, index=st_index)
+                label = f"OST:{audio.name}" if audio else "online-or-miss"
             else:
-                bank_path = _find_fmod_bank(key)
-                label = f"FMOD:{bank_path.name}" if bank_path else "online-or-miss"
+                label = "FMOD:missing"
             rows.append((key, _label(e), label))
         return {"requests": len(entries), "todo": len(todo), "ok": 0, "miss": 0, "songs": rows}
     gamestate.refuse_if_running(allow=allow_running)
 
     ok = miss = 0
     songs = []
-    for e in todo:
+    for idx, e in enumerate(todo, 1):
+        if not allow_running and gamestate.is_game_running():
+            print("Warning: game launched; stopping queue processing cleanly.",
+                  file=sys.stderr, flush=True)
+            break
         key = str(e.get("key"))
         artist = (e.get("artist") or "").strip()
         title = (e.get("title") or e.get("songName") or "").strip()
@@ -368,53 +491,77 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
             songs.append((key, _label(e), "SKIP"))
             continue
         lrc_p, miss_p = out / f"{key}.lrc", out / f"{key}.miss"
-        synced = _fetch_synced_text(artist, title, dur)
-        if synced:
-            text = synced.lstrip("﻿")
-            if not text.endswith("\n"):
-                text += "\n"
-            tags = "".join(f"[{k}:{v}]\n" for k, v in (("ti", title), ("ar", artist)) if v)
-            lrc_text = f"{tags}[by:dadtool (LRClib, built-in)]\n{text}"
-            if eff_transliterate:
-                lrc_text = transliterate_lrc(lrc_text)
-            _write_no_bom(lrc_p, lrc_text)
-            if miss_p.exists():
-                miss_p.unlink()
-            ok += 1
-            songs.append((key, _label(e), "OK"))
-            continue
-        # no online lyrics -> ASR the built-in FMOD audio stream or the soundtrack file
+        fmod_src = _find_fmod_source(key)
+        if not fmod_only and fmod_src is None:
+            synced = _fetch_synced_text(artist, title, dur)
+            if synced:
+                text = synced.lstrip("\ufeff")
+                if not text.endswith("\n"):
+                    text += "\n"
+                tags = "".join(f"[{k}:{v}]\n" for k, v in (("ti", title), ("ar", artist)) if v)
+                lrc_text = f"{tags}[by:dadtool (LRClib, built-in)]\n{text}"
+                if eff_transliterate:
+                    lrc_text = transliterate_lrc(lrc_text)
+                _backup_existing(lrc_p)
+                _write_no_bom(lrc_p, lrc_text)
+                if miss_p.exists():
+                    _backup_existing(miss_p)
+                    miss_p.unlink()
+                ok += 1
+                songs.append((key, _label(e), "OK"))
+                continue
+
+        # Rip/ASR exact built-in FMOD stream, or fall back to configured OST file
         audio = None
         is_temp_audio = False
-        bank_path = _find_fmod_bank(key)
-        if bank_path:
-            ck = str(bank_path)
+        bank_path = None
+        ck = None
+        sample_label = ""
+        dur_label = "?"
+        if fmod_src:
+            bank_path, sample_idx, sample_name, _sample_dur = fmod_src
+            sample_label = sample_name
+            dur_label = f"{_sample_dur:.1f}s"
+            ck = f"{bank_path}::{sample_name}"
             if ck in ost_cache:
-                # Already cached from previous extraction
+                audio = bank_path
+            elif len(_list_fmod_samples(bank_path)) == 1 and str(bank_path) in ost_cache:
+                ck = str(bank_path)
                 audio = bank_path
             else:
                 try:
                     temp_dir = paths.CACHE_DIR
                     temp_dir.mkdir(parents=True, exist_ok=True)
-                    audio = _unpack_fmod_bank(bank_path, temp_dir, f"temp_{key}")
+                    audio = _unpack_fmod_bank(bank_path, temp_dir, f"temp_{key}", sample_index=sample_idx)
                     is_temp_audio = True
                 except Exception as ex:
-                    print(f"Warning: Failed to extract FMOD bank for {key}: {ex}")
+                    print(f"Warning: Failed to extract FMOD bank for {key}: {ex}",
+                          file=sys.stderr, flush=True)
                     audio = None
 
-        if not audio:
+        if not audio and not fmod_only:
             audio = _find_soundtrack(title, st_dirs, index=st_index)
+            if audio:
+                ck = str(audio)
+                sample_label = audio.name
+                dur_label = f"{dur:.1f}s" if dur else "?"
 
-        if audio:
-            ck = str(bank_path) if bank_path else str(audio)
+        if audio and ck:
             data = None
             try:
                 if ck in ost_cache:
-                    data = ost_cache[ck]                       # reuse: this file already ASR'd
+                    data = ost_cache[ck]                       # reuse: this stream/file already ASR'd
                 else:
+                    print(f"[{idx}/{len(todo)}] ASR {key} ({sample_label}, {dur_label})",
+                          file=sys.stderr, flush=True)
+                    t0 = time.monotonic()
                     try:
-                        data = _run_worker(audio, title, artist, "off", model)  # reference off -> pure ASR
-                    except Exception:  # noqa: BLE001
+                        data = _run_worker(audio, title, artist, "off", model, asr_only=True)
+                        print(f"[{idx}/{len(todo)}] done {key} in {time.monotonic() - t0:.1f}s",
+                              file=sys.stderr, flush=True)
+                    except Exception as ex:  # noqa: BLE001
+                        print(f"Warning: ASR failed for {key}: {ex}",
+                              file=sys.stderr, flush=True)
                         data = None
                     if data:
                         ost_cache[ck] = data
@@ -424,7 +571,8 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                     try:
                         audio.unlink()
                     except Exception as ex:
-                        print(f"Warning: Failed to delete temporary audio file {audio}: {ex}")
+                        print(f"Warning: Failed to delete temporary audio file {audio}: {ex}",
+                              file=sys.stderr, flush=True)
 
             if data and not data.get("instrumental") and data.get("lines"):
                 source_lbl = "built-in FMOD" if bank_path else "built-in OST"
@@ -435,16 +583,22 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                         l["text"] = transliterate_line(l["text"])
                     if out_transcript:
                         out_transcript = "\n".join(transliterate_line(ln) for ln in out_transcript.splitlines())
+                _backup_existing(lrc_p)
                 _write_no_bom(lrc_p, _format_lrc(title, artist, out_lines,
                                                  f"dadtool ASR ({source_lbl}) - DRAFT"))
                 _write_no_bom(out / f"{key}.txt", out_transcript + "\n")
                 if miss_p.exists():
+                    _backup_existing(miss_p)
                     miss_p.unlink()
                 ok += 1
                 d2 = data.get("duration") or 0
-                # flag if the OST cut's length differs from the in-game cut -> timing may be off
                 songs.append((key, _label(e), "ASR?" if (dur and abs(d2 - dur) > 5) else "ASR"))
                 continue
+        if lrc_p.exists():
+            _backup_existing(lrc_p)
+            lrc_p.unlink()
+        if miss_p.exists():
+            _backup_existing(miss_p)
         _write_no_bom(miss_p, "no online lyrics; not in soundtrack/FMOD (or instrumental)\n")
         miss += 1
         songs.append((key, _label(e), "MISS"))
@@ -549,15 +703,20 @@ def _artist_title(m: dict) -> tuple[str, str]:
     return artist, title
 
 
-def _run_worker(audio, title, artist, reference, model, timeout: int = 1800) -> dict:
+def _run_worker(audio, title, artist, reference, model, timeout: int = 1800, *, asr_only: bool = False) -> dict:
     py = _lrcgen_python()
     if not py or not WORKER.exists():
         raise RuntimeError("lyrics ASR unavailable: set 'lrcgen_python' in dad_config.json "
                            "to the lyrics venv python (and ensure scripts/lrcgen_worker.py exists)")
+    threads = int(_cfg().get("lyrics_threads") or min(12, max(4, (os.cpu_count() or 8) // 2)))
     cmd = [py, str(WORKER), "--audio", str(audio), "--title", title, "--artist", artist,
-           "--reference", reference, "--model", model, "--models-dir", str(MODELS_DIR)]
+           "--reference", reference, "--model", model, "--models-dir", str(MODELS_DIR),
+           "--threads", str(threads)]
+    if asr_only:
+        cmd.append("--asr-only")
+    creationflags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if sys.platform == "win32" else 0
     out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", timeout=timeout)
+                         errors="replace", timeout=timeout, creationflags=creationflags)
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(f"lrcgen worker failed: {(out.stderr or '').strip()[-400:]}")
     return json.loads(out.stdout.strip().splitlines()[-1])  # last line == the JSON

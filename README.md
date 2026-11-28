@@ -16,58 +16,52 @@
 
 A Windows CLI (`dadtool`) that analyzes a track's beat **offline** and writes the sync data
 **straight into *Dead as Disco*'s per-song save metadata** — so you never have to use the
-in-game tap-calibration tool. It can also import songs end to end (transcode →
-auto-named → loudness-normalized → beat-synced), making the in-game importer optional.
+in-game tap-calibration tool. It also imports songs end to end (transcode → auto-named →
+loudness-normalized → beat-synced), generates procedural challenges and `.bjpl` playlists,
+and builds synced `.lrc` lyrics for both imported and built-in songs.
 
-While the game has its own built-in auto-BPM estimation and manual tap-calibration,
-**dadtool-importer** handles beat tracking externally with significantly higher precision (using
-transformer neural nets and drift-criterion multi-tempo section fitting). It also integrates
-directly with the companion [Marquee HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)
-by fetching and generating synced `.lrc` lyrics with optional Romaji transliteration.
+While the game has its own built-in auto-BPM estimation and manual tap calibration,
+**dadtool-importer** handles beat tracking externally using transformer neural nets and
+drift-criterion multi-tempo section fitting, landing roughly **2× tighter than hand-tapping**
+without drifting over a full song. It pairs directly with the companion
+**[Marquee HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)** to deliver synced
+`.lrc` karaoke lyrics with optional Romaji/ASCII transliteration.
 
-The offline grids land roughly **2× tighter than hand-tapping** and don't drift over a
-full song.
-
-> [!WARNING]
-> **Unofficial and personal.** *Dead as Disco* (Brain Jar Games) is in early access, and
-> this reads and rewrites its undocumented save files, which can change with any patch.
-> It ships with safety gates — refuses to write while the game is running, backs up the
-> whole save folder before every write, checks the game build + a format canary, and
-> verifies each write by re-reading — but you use it at your own risk. **Last validated against
-> Steam build `26577163`** (Dead as Disco build `CL-35298`, 2026-11-12).
-> **Windows 11 · Python 3.12.**
+> ✅ **Status — Verified In-Game (`v0.2.0`, Steam build `26577163` / `CL-35298`).** Tested on Windows 11 / Python 3.12 with **[Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud) `v0.4.42`** — beat-sync writes, end-to-end imports, and built-in + imported synced `.lrc` lyrics verified in-game.
 
 ## Companion Mod
 
-This tool is designed to work hand-in-hand with the **[Marquee HUD Mod](https://github.com/sudravirodhin/dadtool-marquee-hud)**. While `dadtool` handles offline beat tracking, song importing, and lyrics generation, Marquee runs in-game to provide synced karaoke lyrics display, career stats tracking, and session leveling.
+This tool works hand-in-hand with **[Marquee (`dadtool-marquee-hud`)](https://github.com/sudravirodhin/dadtool-marquee-hud)**. While `dadtool` handles offline beat tracking, song importing, procedural challenges, and `.lrc` generation, Marquee runs in-game to provide the synced karaoke lyrics bar, live Personal Best HUD, career stats, and progression.
 
 ## What it does
 
 - **Writes beat-sync directly** into each song's `Meta.json` — tempo, beat offset,
   tempo-change sections, and silence trim — replacing in-game estimation and tap calibration.
-- **Imports songs end to end:** transcodes any audio to the game's 48 kHz Ogg Vorbis,
-  fabricates the song folder the game expects, and writes a synced `Meta.json`.
-- **Tracks tempo with high precision** using a transformer beat tracker (beat_this), including true
+- **Imports songs end to end:** transcodes audio to 48 kHz Ogg Vorbis, creates the
+  `ImportedSongs/` folder the game expects, and writes a synced `Meta.json`.
+- **Tracks tempo with high precision** using `beat_this` (CPJKU), including true
   downbeats, per-section tempo changes, and automatic half-time-shift correction.
-- **Produces synced `.lrc` lyrics** for the [Marquee companion HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)
-  via duration-matched online lookup or local Whisper ASR with romaji transliteration.
-- **Generates custom challenges** procedurally based on audio spectral profiles and intensity curves.
-- **Auto-builds playlists (`.bjpl`)** grouped by album tags.
-- **Names songs** from an AcoustID audio fingerprint (canonical title/artist via
-  MusicBrainz), falling back to file tags + filename.
-- **Normalizes loudness** to a consistent −14 LUFS.
-- **Runs as a watch daemon** that auto-imports anything dropped into a folder.
-- **Plays it safe:** game-running refusal, timestamped full backups, version/format
-  gates, verify-by-reread, and a per-song override file for anything it gets wrong.
+- **Produces synced `.lrc` lyrics** for [Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud):
+  duration-matched online LRClib lookup or local `faster-whisper` ASR with Romaji/ASCII
+  transliteration for imported songs, plus **FMOD-first multi-sample audio extraction**
+  (`.streams.bank`) and Whisper ASR for built-in songs.
+- **Generates custom challenges** procedurally from audio spectral profiles and intensity curves.
+- **Auto-builds playlists (`.bjpl`)** grouped by embedded album tags.
+- **Names songs automatically** via AcoustID audio fingerprinting (MusicBrainz majority vote),
+  falling back to file tags and filename.
+- **Normalizes loudness** cleanly to a consistent −14 LUFS.
+- **Runs as a watch daemon** (`watch`) that auto-imports audio dropped into `audio/pending/`.
+- **Enforces strict write safety gates:** game-running refusal, timestamped full `Saved`
+  backups before every write, Steam build + format-canary checks, verify-by-reread, and
+  per-song pins in `overrides.json`.
 
 ## Requirements
 
-- **Windows** (uses Windows save paths + process checks) and **Python 3.12**.
-- A **separate conda/Miniforge env for the beat tracker** — `beat_this` needs PyTorch
-  (CPU-only is fine).
+- **Windows 11** (Windows save paths, `tasklist` checks, FMOD Ogg/Vorbis DLLs) and **Python 3.12**.
+- A **separate conda/Miniforge env for the beat tracker** (`dad-beat`) — `beat_this` needs PyTorch (CPU-only works fine).
+- *Optional, for synced lyrics ASR:* an **isolated venv (`lyrics_lab/.venv`)** with `faster-whisper` (int8 CPU, no PyTorch), `fsb5`, `syncedlyrics`, `pykakasi`, and `anyascii`.
 - **ffmpeg is bundled** via `imageio-ffmpeg`; no system install needed.
-- *Optional, for auto-naming:* an **AcoustID API key** and the **Chromaprint `fpcalc`**
-  binary.
+- *Optional, for auto-naming:* an **AcoustID API key** and Chromaprint **`fpcalc`**.
 
 ## Setup
 
@@ -83,31 +77,35 @@ pip install beat_this torch soundfile
 
 # 3. config — copy the example and fill in YOUR paths
 copy dad_config.example.json dad_config.json
+
+# 4. lyrics ASR (optional — isolated venv without torch)
+python -m venv lyrics_lab\.venv
+lyrics_lab\.venv\Scripts\pip install faster-whisper syncedlyrics fsb5 pykakasi anyascii
 ```
 
-Then edit `dad_config.json`: `saved_dir`, the game exe paths, `beat_this_python` (the
-`dad-beat` interpreter), and optionally `acoustid_api_key` + `fpcalc_path`. It's
-git-ignored (it holds machine paths + your API key). The game directory is resolved
-**only** in `dadtool/paths.py`, via `dad_config.json` or the `DAD_SAVED_DIR` env var.
+Then edit `dad_config.json`: set `saved_dir`, game install/exe paths (`game_install_dir`,
+`game_exe`, `shipping_exe`), `beat_this_python`, and optionally `lrcgen_python`,
+`lyrics_threads`, `acoustid_api_key`, and `fpcalc_path`. `dad_config.json` is git-ignored.
+Game paths are resolved **only** in `dadtool/paths.py` (via `dad_config.json` or `DAD_SAVED_DIR`).
 
 ## Usage
 
 Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 
-```
+```powershell
 .\.venv\Scripts\python.exe -m dadtool.cli <command>
 ```
 
 | command | what it does |
 |---|---|
-| `status` | resolved paths, game-running state, live game version |
-| `revalidate` | check game build + format canary before writing |
+| `status` | resolved paths, game-running state, live Steam game build |
+| `revalidate` | check live game build + format canary before writing |
 | `analyze "<song>"` | print analysis JSON for an ImportedSongs name or audio file |
 | `preview "<song>"` | render a click-track WAV to `previews/` to ear-check sync |
 | `write "<song>"` | analyze + write one song (`--dry-run`, `--tempo/--offset/--start`) |
 | `batch` | analyze + write every imported song (`--dry-run`, `--force`, `--limit N`) |
 | `import-song <file>` | fabricate a full ImportedSongs entry from a source file |
-| `list` | list every imported song with an index (the selector for `remove --index`) |
+| `list` | list every imported song with an index (for `remove --index`) |
 | `remove` | bulk-delete songs by name, `--index 2,4,6-9`, `--match '*pattern*'`, or `--all` |
 | `playlist list` | list playlists and their songs |
 | `playlist create "<name>" <terms…>` | create a playlist from song-name matches |
@@ -117,24 +115,22 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 | `challenge generate "<song>"` | generate + write a Challenge (`--difficulty`, `--boss`/`--no-boss`, `--arena`) |
 | `challenge sync` | generate auto challenges for the whole library (`--purge`, `--dry-run`) |
 | `watch` | daemon: auto-import audio dropped into `audio/pending/` (`--once`, `--interval N`) |
-| `lyrics <song>` \| `--all` \| `--queue [--limit N]` \| `--remap` | synced .lrc lyrics for the Marquee companion mod (`--purge`, `--retry-missing`, `--romaji`, `--dry-run`) |
+| `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--fmod`, `--keys`, `--limit N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
 | `normalize` | LUFS-normalize every `Audio.ogg` to −14 (`--force`) |
 | `rename` | set Song Name/Artist from AcoustID for all songs (`--dry-run`) |
-| `relabel` | rewrite every Song Name to `Artist - Title` so the in-game list sorts by artist (`--dry-run`) |
+| `relabel` | rewrite Song Names to `Artist - Title` so the in-game list sorts by artist (`--dry-run`) |
 | `restore` | re-write cached metadata after a game patch wipes it |
 | `collect` / `ingest` | file source audio into `audio/processed/` |
 | `snapshot <label>` / `diff <a> <b>` | hash-manifest the save tree + diff (format work) |
 
 ### Helper Scripts
 
-- **`scripts/revalidate_lyrics.py`**: Validates cached `.lrc` lyrics in the Marquee mod cache against duration-matched online sources to check for timing and variant mismatches.
+- **`scripts/revalidate_lyrics.py`**: Validates cached `.lrc` lyrics in the Marquee mod cache against duration-matched online sources to flag variant/timing mismatches.
   ```powershell
-  # Check cache for mismatches
-  python scripts/revalidate_lyrics.py
-
-  # Automatically fix mismatched cached lyrics with corrected online synced versions
-  python scripts/revalidate_lyrics.py --fix
+  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py
+  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py --fix
   ```
+- **`scripts/refresh_cache.py`**: Regenerates `.cache/codebase_index.md` and enforces context budgets after code changes.
 
 **Per-song overrides** live in `overrides.json`, keyed by the exact ImportedSongs folder
 name: pin `tempo`, `beatOffset` (ms), `startSongOffset`/`endSongOffset` (s),
@@ -143,13 +139,12 @@ name: pin `tempo`, `beatOffset` (ms), `startSongOffset`/`endSongOffset` (s),
 **Managing the library:** `list` prints every song with an index; `remove` clears them in
 bulk — `remove --index 2,4,6-9`, `remove --match '*Sleep Token*'`, or `remove --all`. It
 previews the selection, **backs up the entire save folder first**, refuses while the game
-is running, and takes effect on the next restart. Add `--dry-run` to preview only,
-`--yes` to skip the prompt, or `--with-source` to also delete the file in `audio/processed/`.
+is running, and takes effect on the next restart (`--dry-run`, `--yes`, `--with-source`).
 
-**Typical flow:** drop a file into `audio/pending/` → `watch` (or `import-song <file>`)
-transcodes, analyzes, writes the entry, and files the source into `audio/processed/` →
-**restart the game** to see it. Ear-check anything flagged with `preview`; pin fixes in
-`overrides.json`. After a game patch: `revalidate`, then `restore`.
+**Typical flow:** drop audio into `audio/pending/` → `watch` (or `import-song <file>`)
+transcodes, normalizes, analyzes, writes `Meta.json`, and files source audio into
+`audio/processed/` → **restart the game** to see it. Ear-check flagged songs with `preview`;
+pin adjustments in `overrides.json`. After a game patch: `revalidate`, then `restore`.
 
 > [!NOTE]
 > The game reads the imported-song list **once at startup** and caches it for the whole
@@ -165,8 +160,7 @@ transcodes, analyzes, writes the entry, and files the source into `audio/process
 
 Each imported song is a folder under `%LOCALAPPDATA%\Pagoda\Saved\ImportedSongs\<name>\`
 containing **`Meta.json`** (plain JSON — no checksum or encryption) and **`Audio.ogg`**
-(48 kHz Ogg Vorbis). The beat-sync data lives in `Meta.json`, **not** in the GVAS `.sav`
-files. Key fields:
+(48 kHz Ogg Vorbis). Beat-sync data lives in `Meta.json`, **not** in GVAS `.sav` files. Key fields:
 
 | field | meaning |
 |---|---|
@@ -178,25 +172,21 @@ files. Key fields:
 | `songName` / `performedBy` | display name + credits |
 | `originalAudioFileHash` / `originalAudioFilePath` | MD5 + path of the source |
 
-Encoding is UTF-8 for ASCII names, **UTF-16LE + BOM** for non-ASCII names; CRLF line
-endings with tab indent. The full reverse-engineered spec is in **[FORMAT.md](FORMAT.md)**.
+Encoding is UTF-8 for ASCII names and **UTF-16LE + BOM** for non-ASCII names, with CRLF
+line endings and tab indent. The full reverse-engineered spec is in **[FORMAT.md](FORMAT.md)**.
 
 </details>
 
 <details>
 <summary><b>The analysis pipeline</b> — beats → tempo → phase</summary>
 
-1. **beat_this** (CPJKU, 2024 — a SOTA transformer tracker) produces beats **and true
-   downbeats**, run as a subprocess inside the isolated conda env
-   (`scripts/beat_this_worker.py`). `librosa` is the in-process fallback.
+1. **beat_this** (CPJKU, 2024 — a transformer tracker) produces beats **and true
+   downbeats** as a subprocess inside the isolated `dad-beat` conda env
+   (`scripts/beat_this_worker.py`). `librosa` serves as the in-process fallback.
 2. Tempo and phase come from a **gap-robust line fit** over the beat sequence:
-   inter-beat intervals are rounded to whole grid steps, so a skipped or extra beat from
-   the tracker doesn't skew the slope. This yields a tempo + downbeat phase that holds
-   across the whole song without drift (~11–25 ms residual on clean tracks).
-3. The result carries detected/final BPM, the tempo multiplier, the first downbeat,
-   tempo sections, a residual-driven confidence score, and review flags.
-
-Beat tracks are cached by audio hash, so re-analysis is fast.
+   inter-beat intervals are rounded to whole grid steps so a skipped or extra beat doesn't
+   skew the slope, holding phase across the full song (~11–25 ms residual on clean tracks).
+3. Beat tracks are cached by audio hash so re-analysis is instant.
 
 </details>
 
@@ -205,32 +195,25 @@ Beat tracks are cached by audio hash, so re-analysis is fast.
 
 The game plays best at ≥120 BPM, so a slow detected tempo is multiplied by the
 **smallest integer** that reaches 120 (90→180, 100→200). Because it's an integer
-multiple, every original beat is still a beat — the grid stays aligned.
+multiple, every original beat remains a beat and the grid stays aligned.
 
-For songs with tempo sections, each section is floored **independently**: a half-time
-stretch the tracker caught inside a fast song (e.g. an 87-BPM bridge in a 175-BPM song)
-gets doubled to ~174 so it doesn't crawl, while sections already in range are left alone.
-A single song-wide multiplier can't do this — a fast song's global tempo is already ≥120
-(×1), so its slow sections would never get lifted. Lifting can push a section past 200
-BPM; that's intentional (a too-slow shift is worse than a fast one).
+For multi-tempo songs, each section is floored **independently**: a half-time bridge
+inside a fast song (e.g., 87 BPM inside a 175-BPM track) doubles to ~174 while sections
+already in range stay untouched. Lifting past 200 BPM is intentional (a too-slow shift
+hurts chart feel far more than a fast one).
 
 </details>
 
 <details>
 <summary><b>Section detection &amp; the noise guard</b></summary>
 
-Sections come from **drift-criterion segmentation**: the local tempo curve is segmented,
-and a piecewise grid is kept only if it cuts the worst beat drift by more than ~15 ms
-versus a single tempo. Isolated one-segment spikes are rejected. Steady songs stay
-single-tempo; genuinely varying songs get accurate multi-section grids (which *reduce*
-drift — they're a feature, not a problem).
+Sections come from **drift-criterion segmentation**: a piecewise grid is kept only if it
+cuts the worst beat drift by more than ~15 ms versus a single tempo, rejecting isolated
+one-segment spikes. Steady tracks remain single-tempo while genuinely tempo-varying tracks
+get accurate multi-section grids.
 
-**The noise guard:** if even the sectioned grid still drifts badly (>400 ms) *and* barely
-improves over a single tempo (<20%), the sections are discarded and the song falls back
-to the robust global tempo. That pattern means the tracker mis-*placed* beats (e.g. dense
-vocals over sparse percussion) and the "sections" were fitting noise, not real tempo
-changes. Notably, the confidence score alone does **not** separate good sections from bad
-— the *improvement ratio* does.
+**The noise guard:** if even a sectioned grid drifts badly (>400 ms) *and* improves over
+a single tempo by <20%, sections are discarded in favor of the robust global tempo.
 
 </details>
 
@@ -238,101 +221,67 @@ changes. Notably, the confidence score alone does **not** separate good sections
 <summary><b>End-to-end import &amp; the startup-cache quirk</b></summary>
 
 The game discovers songs by scanning `ImportedSongs\` and reading each `Meta.json`
-**at launch** — there's nothing song-specific in the GVAS saves. So the tool fabricates
-the whole entry itself: transcode the source to 48 kHz Ogg Vorbis (using bundled ffmpeg —
-`librosa`/`soundfile` decoding of source MP3s stack-overflows on Windows), generate
-`uniqueId`/`seed`, analyze, and write `Meta.json`.
-
-The song list is **cached at startup** for the entire session (confirmed by testing):
-nothing re-reads the folder mid-session, "Continue" doesn't reload it, and in-game "Add My
-Music" only appends its one song. So externally-added songs and edits show up only after a
-**full game restart**.
+**at launch** (nothing song-specific sits in GVAS saves). `dadtool` fabricates the whole
+entry directly: transcode via bundled ffmpeg (`librosa`/`soundfile` MP3 decode can
+stack-overflow on Windows), assign `uniqueId`/`seed`, analyze, and write `Meta.json`.
+Because the game caches the song list for the entire session, externally-added songs and
+edits appear after a full game restart.
 
 </details>
 
 <details>
 <summary><b>Naming, loudness &amp; safety gates</b></summary>
 
-- **Naming:** an AcoustID fingerprint is looked up against MusicBrainz and
-  **majority-voted** across the fingerprint's recordings (avoids spurious single matches),
-  falling back to embedded tags (`mutagen`) then a cleaned filename. The in-game **Song
-  Name** is written as `Artist - Title` (artist field blanked) so the menu — which sorts
-  lexicographically by name — groups by artist; `relabel` applies this to the whole
-  library and new imports get it automatically.
-- **Loudness:** ffmpeg two-pass `loudnorm` to −14 LUFS, idempotent (it measures first and
-  skips songs already on target).
-- **Safety gates before any write:** refuse if the game is running (`Pagoda.exe` /
-  `PagodaSteam-Win64-Shipping.exe`); timestamped full backup of the entire Saved dir;
-  game-build check against the recorded baseline (demands re-validation on change); a
-  format canary on a known song; and verify-by-reread.
+- **Naming:** AcoustID fingerprint + MusicBrainz majority-vote across candidate recordings,
+  falling back to embedded tags (`mutagen`) and cleaned filename. Song Name is stored as
+  `Artist - Title` (artist field blanked) so the in-game menu groups alphabetically by artist.
+- **Loudness:** two-pass ffmpeg `loudnorm` to −14 LUFS (idempotent — skips tracks already on target).
+- **Safety gates:** refuses while *Dead as Disco* (`Pagoda.exe` / `PagodaSteam-Win64-Shipping.exe`)
+  is running; creates a verified timestamped full backup of `Saved` before writing; checks
+  live Steam build ID + `Meta.json` format canary; and re-reads every written file to verify encoding and fields.
 
 </details>
 
 <details>
 <summary><b>Playlists (.bjpl)</b></summary>
 
-Playlists live in `Saved\Playlists\Playlist_<GUID>.bjpl` — Unreal's **binary property
-format**, one file per playlist (reverse-engineered + validated by byte-perfect
-round-trip; the codec is in `dadtool/playlist.py`). Each references songs by their
-ImportedSongs folder name wrapped in a transient object path (whose instance numbers are
-stable across sessions), and carries a trailing table mapping each song's **`uniqueId`**
-(the value we already write into `Meta.json`) to its order. The game populates the
-playlist from that uniqueId table — get the ids right and the songs appear. `playlist
-auto` reads each song's **album** from embedded tags and writes one playlist per album
-that has 3+ songs.
+Playlists live in `Saved\Playlists\Playlist_<GUID>.bjpl` — Unreal's binary property format
+(reverse-engineered and validated by byte-perfect round-trip in `dadtool/playlist.py`).
+`playlist auto` reads embedded **album** tags and generates one `.bjpl` per album with 3+ tracks.
 
 </details>
 
 <details>
 <summary><b>Procedural challenges (UserChallenges)</b></summary>
 
-The game's custom-fight editor stores challenges as plain JSON in
-`Saved\UserChallenges\<name>\Meta.json` (embedded song sync + `enemyWaves` + `objectives` +
-`modAssets` + arena). `dadtool` generates them procedurally from the song:
+Generates custom challenges in `Saved\UserChallenges\<name>\Meta.json` directly from a song's
+spectral intensity profile and tempo:
 
-- A spectral **intensity profile** sizes each wave; the wave count is bounded (~8.5 s/wave)
-  so long songs get bigger waves, not dozens of tiny ones, plus a 2-wave end buffer.
-- **Clear-time model** (calibrated by playtest): regular enemies ×1, Bouncer ×2.5, bosses ×5,
-  scaled by tempo. The game's takedown-token system self-regulates on-screen pressure, so
-  generous over-provisioning stays intense-but-fair.
-- **By vibe:** intensity/tempo pick the **arena**, the **modifiers** (e.g. DoubleTime,
-  EnemyIncreasedHealth), and how many **bosses** stack into the finale — brutal songs get
-  ludicrous boss stacks, by design.
-- Objective is `WinOnSongEnd` (survive the song). Enemy/arena/mod tags were harvested from the
-  packed game content into `challenge_vocab.json`.
-
-`challenge generate` writes one; `challenge sync --purge` regenerates the whole library; and with
-`auto_generate_challenge: true` in `dad_config.json`, every new import gets one automatically.
+- Sizes enemy waves (~8.5 s/wave target + 2-wave buffer) calibrated against playtest clear-time weights.
+- Picks arena, modifiers (such as `DoubleTime` — guarded below `175` BPM — or `EnemyIncreasedHealth`), and finale boss count automatically.
+- `challenge generate`, `challenge sync --purge`, and automatic creation on import when `auto_generate_challenge: true`.
 
 </details>
 
 <details>
-<summary><b>Lyrics &amp; Companion Mod integration</b> — online fetch, duration-matching, FMOD bank extraction, and validation</summary>
+<summary><b>Lyrics &amp; Companion Mod integration</b> — FMOD extraction, duration matching &amp; ASR</summary>
 
-The synced lyrics pipeline generates `.lrc` lyrics for the **Marquee companion HUD mod**:
+Generates `.lrc` drafts and `.miss` markers directly into Marquee's `Scripts/data/lyrics/` folder:
 
-- **Duration-Matched Online Fetch**: Requests synced lyrics from LRClib within a strict tolerance (default `8` seconds). This prevents variant mismatches (e.g. matching an extended/radio mix or transition variants like *Points of Authority* which have different durations).
-- **FMOD Bank Audio Extraction Fallback**: If a built-in game song is not available online, `dadtool` can extract its audio stream directly from the game's desktop bank files (`MX_<key>.streams.bank` under `Pagoda/Content/FMOD/Banks/Desktop/`).
-  - Pre-loads the game's built-in Ogg and Vorbis DLLs (`libogg_64.dll` and `libvorbis_64.dll`) from the engine binaries directory (`Engine/Binaries/ThirdParty/`) using dynamic ctypes patching.
-  - Rebuilds and extracts the raw Vorbis audio stream from FMOD's `FSB5` container using the `fsb5` library without requiring system-wide audio package dependencies.
-  - Feeds the extracted file to `faster-whisper` ASR to generate a timed `.lrc` draft.
-- **Romaji & ASCII Transliteration**: With the `--romaji` flag (or by setting `"transliterate_lyrics": true` in `dad_config.json`), non-Latin lyrics (like Japanese Hiragana/Katakana/Kanji and Russian Cyrillic) are automatically transliterated. Japanese text is converted to readable Hepburn Romaji (using `pykakasi`), and other non-ASCII languages are transliterated to Latin ASCII (using `anyascii`).
-- **Lyrics Revalidation Tool**: You can revalidate the entire cache of cached `.lrc` files against duration-matched online sources using `scripts/revalidate_lyrics.py`.
+- **FMOD-First Built-In Pipeline (`--fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX_*.streams.bank` via `fsb5` + ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll`. Smart sample selection resolves multi-song archives (e.g., `PS_Kumbala_140` inside `MX_SendMeAnAngel_140.streams.bank`), prefers full-length tracks over intro loops, and automatically chooses isolated `_VOX` vocal stems on boss remixes before running offline ASR.
+- **Duration-Matched Online Fetch (Imported Songs):** Queries LRClib with a strict `8` second duration tolerance so radio edits, remixes, and transition mixes don't pull mistimed lyrics.
+- **Polite Offline Whisper ASR:** `scripts/lrcgen_worker.py` runs `faster-whisper` (`large-v3`, int8 CPU) with thread capping (`lyrics_threads`) and Windows `BELOW_NORMAL_PRIORITY_CLASS`, VAD off (to avoid dropping vocals over dense EDM), stock hallucination filtering (including contraction/punctuation normalization), dominant-script filtering, and optional word-level timings.
+- **Romaji &amp; ASCII Transliteration:** `--romaji` (or `"transliterate_lyrics": true`) converts Japanese Kana/Kanji to Hepburn Romaji (`pykakasi`) and other non-ASCII scripts to Latin ASCII (`anyascii`).
+- **Linear vs. Non-Linear Modes:** Linear songs (imported tracks and `PS_ED_*` Radio Edits) stay synced across pauses, seeks, and Challenge retries via Marquee's live `GetTimelinePosition()` polling. Story Mode (`MXE_*`) dynamic multi-section events loop and jump non-linearly, and tempo modifiers (`DoubleTime` / `HalfTime`) alter playback speed relative to un-stretched audio (Marquee offers `LYRICS_DISABLE_ON_CHALLENGES` in `Scripts/config.lua` if desired).
 
 </details>
 
 <details>
 <summary><b>Windows gotchas</b> (learned the hard way)</summary>
 
-- Every subprocess call to ffmpeg / the beat worker passes
-  `encoding="utf-8", errors="replace"` — the default cp1252 reader thread crashes on
-  UTF-8 stderr when a filename has non-ASCII (e.g. Japanese) characters, silently
-  returning nothing.
-- PowerShell mangles `[bracket]` paths in `Test-Path`/`Join-Path` and garbles non-ASCII
-  arguments to native exes; the tool sidesteps both by working through Python.
-- `Meta.json` encoding is chosen by **content**: any non-ASCII character → UTF-16LE + BOM
-  (the game's own convention); pure ASCII → UTF-8. A non-ASCII name saved as no-BOM UTF-8
-  gets misread as the ANSI codepage in-game (`Don’t` → `Donâ€™t`).
+- Every subprocess call passes `encoding="utf-8", errors="replace"` — Windows `cp1252` reader threads crash on non-ASCII stderr.
+- PowerShell mangles `[bracket]` paths in wildcards and non-ASCII native args; operations run directly through Python.
+- `Meta.json` encoding matches content (UTF-16LE + BOM when non-ASCII, UTF-8 otherwise); `.lrc` files are always UTF-8 **no BOM**, LF.
 
 </details>
 
@@ -351,11 +300,15 @@ dadtool/                 the package
   loudness.py            two-pass loudnorm
   playlist.py            .bjpl playlist codec + album auto-grouping
   challenge.py           procedural Challenge generator (spectral -> waves/bosses/mods/arena)
-  lyrics.py              synced-lyrics (.lrc) producer for the companion Marquee mod (draft — requires human proofing)
+  lyrics.py              FMOD/online/ASR synced-lyrics (.lrc) producer for Marquee
+  lrc_common.py          shared LRClib + LRC/BOM utilities for CLI and worker venvs
   meta / snapshot / backup / overrides / sources / gamestate
 scripts/
-  beat_this_worker.py    beat tracker — runs inside the isolated conda env
-  lrcgen_worker.py       lyrics ASR (faster-whisper) — runs inside an isolated venv
+  beat_this_worker.py    beat tracker — runs inside the isolated dad-beat conda env
+  lrcgen_worker.py       lyrics ASR (faster-whisper) — runs inside lyrics_lab/.venv
+  revalidate_lyrics.py   duration-matched check/fix tool for cached .lrc files
+  refresh_cache.py       updates .cache/codebase_index.md and checks context budgets
+diagnose.py              library diagnostic / beat-fit audit utility
 FORMAT.md                reverse-engineered save format (source of truth for writes)
 dad_config.example.json  copy to dad_config.json and fill in
 overrides.json           per-song pinned fixes
@@ -363,25 +316,26 @@ overrides.json           per-song pinned fixes
 
 ## Caveats
 
-- Reverse-engineered against a single early-access build; a patch can change the format.
-  `revalidate` checks for this, and `restore` re-applies sync after a wipe.
-- The beat tracker is the accuracy ceiling. Rare mis-tracks are flagged (low confidence)
-  for `preview` + a per-song override — there's no acoustic signal for everything (e.g.
-  "should this be charted double-time?" is a charting taste call, not in the audio).
-- `madmom` was evaluated but has no Windows wheel / conda-forge build; beat_this is more
-  accurate and pip-installable.
+- *Dead as Disco* (Brain Jar Games) is in early access, and `dadtool` reads and rewrites
+  undocumented save files that can change on any patch. Despite the safety gates (game-running
+  refusal, verified full `Saved` backups, live build + format canary, verify-by-reread), use
+  this tool at your own risk — run `revalidate` after every game update before writing.
+- The beat tracker is the accuracy ceiling. Rare mis-tracks are flagged for `preview` +
+  per-song pins in `overrides.json`.
+- `madmom` was evaluated but lacks a Windows wheel / conda-forge build; `beat_this` is
+  more accurate and pip-installable.
 
 ---
 
 ## Development Methodology, AI Disclosure & Credits
 
 **Credits:**
-- [beat_this](https://github.com/CPJKU/beat_this) (CPJKU) · librosa · ffmpeg (via `imageio-ffmpeg`) · [AcoustID](https://acoustid.org) + Chromaprint · MusicBrainz · `faster-whisper` · `pykakasi` · `anyascii`.
+- [beat_this](https://github.com/CPJKU/beat_this) (CPJKU) · `librosa` · `ffmpeg` (`imageio-ffmpeg`) · [AcoustID](https://acoustid.org) + Chromaprint · MusicBrainz · `faster-whisper` · `fsb5` · `pykakasi` · `anyascii`.
 - Companion in-game HUD & synced lyrics overlay: **[Marquee (`dadtool-marquee-hud`)](https://github.com/sudravirodhin/dadtool-marquee-hud)**.
 
-**License:**
+**License & Disclaimer:**
 - Released under the **MIT License** — see [`LICENSE`](LICENSE).
-- *Dead as Disco* is a trademark of Brain Jar Games; this project is an unofficial, fan-made tool and is not affiliated with or endorsed by them.
+- *Dead as Disco* is a trademark of Brain Jar Games; this is an unofficial, fan-made tool with **no game assets and no copyrighted song lyrics bundled** and is not affiliated with or endorsed by them.
 
 > **Disclosure — AI-Assisted Development:**  
 > AI / LLMs were used in the development of this tool. I'm a developer by trade and worked on this with an LLM in my free time alongside hours of testing and polish. Included here for transparency — the full source, reverse-engineered format spec, and safety gates are open to inspect.

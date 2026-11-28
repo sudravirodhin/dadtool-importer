@@ -769,7 +769,10 @@ def cmd_lyrics(args) -> None:
         raise SystemExit(f"Marquee mod lyrics dir not found ({out}); install the mod or pass --out <dir>")
     if args.queue:
         if args.dry_run:
-            res = lyrics.process_queue(args.out, force=args.force, dry_run=True, limit=args.limit or 0, transliterate=args.romaji)
+            res = lyrics.process_queue(
+                args.out, force=args.force, dry_run=True, limit=args.limit or 0,
+                transliterate=args.romaji, fmod_only=args.fmod, keys=args.keys,
+            )
             print(f"{res['todo']} built-in song(s) to fetch (of {res['requests']} queued):")
             for k, label, st in res["songs"]:
                 print(f"  {label:42} {st}")
@@ -777,7 +780,10 @@ def cmd_lyrics(args) -> None:
             print("dry-run: nothing written")
             return
         try:
-            res = lyrics.process_queue(args.out, force=args.force, limit=args.limit or 0, transliterate=args.romaji)
+            res = lyrics.process_queue(
+                args.out, force=args.force, limit=args.limit or 0,
+                transliterate=args.romaji, fmod_only=args.fmod, keys=args.keys,
+            )
         except RuntimeError as e:
             raise SystemExit(str(e))
         for k, label, st in res["songs"]:
@@ -1050,6 +1056,10 @@ def main(argv=None) -> None:
     ly.add_argument("--queue", action="store_true",
                     help="fetch lyrics for BUILT-IN songs the mod queued in _requests.jsonl (LRClib); "
                          "imported songs are produced at import, not here")
+    ly.add_argument("--fmod", action="store_true",
+                    help="with --queue, rip & ASR from local FMOD banks instead of online lookup")
+    ly.add_argument("--keys", nargs="+",
+                    help="with --queue, process only specific catalog key(s)")
     ly.add_argument("--remap", action="store_true",
                     help="rename an orphaned <oldkey>.lrc to a newly-queued key when their [ti:]/[ar:] "
                          "match -- preserves F9/F10 .offset + proofing across a key change (then --queue the rest)")

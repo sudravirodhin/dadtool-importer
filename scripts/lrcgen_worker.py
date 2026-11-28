@@ -47,10 +47,12 @@ def log(*a):
 STOCK = {
     "thanks for watching", "thank you for watching", "thanks for watching everyone",
     "thank you for watching this video", "thank you so much for watching",
-    "thank you", "thank you very much", "we ll be right back", "please subscribe",
-    "like and subscribe", "subscribe", "see you next time", "see you in the next video",
+    "thank you", "thank you very much", "we ll be right back", "well be right back",
+    "well see you next time", "please subscribe", "like and subscribe", "subscribe",
+    "see you next time", "see you in the next video",
     "bye", "bye bye", "goodbye", "you", "the end", "music", "applause", "outro", "intro",
-    "subtitles by the amara org community", "amara org", "transcription by",
+    "subtitles by the amara org community", "subtitles by the amaraorg community",
+    "amara org", "amaraorg", "transcription by",
     "copyright", "all rights reserved",
 }
 
@@ -203,6 +205,7 @@ def main():
     ap.add_argument("--models-dir", default=None)
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--min-lines", type=int, default=4)  # fewer real lines -> instrumental
+    ap.add_argument("--asr-only", action="store_true", help="skip online-synced shortcut and run Whisper ASR on the audio")
     a = ap.parse_args()
 
     with contextlib.redirect_stdout(sys.stderr):
@@ -213,7 +216,7 @@ def main():
 
     # Online-first: if a real SYNCED LRC exists, use it (real words) and skip ASR entirely.
     # dadtool trim-corrects the timing. Falls through to ASR when nothing usable is found.
-    if a.reference != "off":
+    if a.reference != "off" and not a.asr_only:
         with contextlib.redirect_stdout(sys.stderr):
             synced_lines, synced_ok = fetch_synced(a.artist, a.title, dur)
         if synced_ok:
