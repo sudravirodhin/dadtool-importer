@@ -226,10 +226,7 @@ def write(name: str, folders: list[str], *, do_backup: bool = True,
           allow_running: bool = False) -> dict:
     if not folders:
         raise ValueError("playlist has no songs")
-    if not allow_running:
-        procs = gamestate.is_game_running()
-        if procs:
-            raise RuntimeError(f"game is running ({', '.join(procs)}); refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
     if do_backup:
         backup.backup_saved(reason=f"playlist '{name}'")
     guid, fname = _resolve_guid_filename(name)

@@ -22,6 +22,7 @@ SHARED_HELPER_FILES = (
     "dadtool/overrides.py",
     "dadtool/sources.py",
     "dadtool/snapshot.py",
+    "dadtool/lrc_common.py",
 )
 
 TRIVIAL_SYMBOLS = {

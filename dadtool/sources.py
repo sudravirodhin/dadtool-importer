@@ -13,19 +13,10 @@ next ``batch`` write.
 """
 from __future__ import annotations
 
-import hashlib
 import shutil
 from pathlib import Path
 
 from . import meta, paths
-
-
-def _md5(p: Path) -> str:
-    h = hashlib.md5()
-    with open(p, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def _unique_dest(dest: Path) -> Path:
@@ -82,7 +73,7 @@ def ingest_pending(dry_run: bool = False) -> dict:
     for f in sorted(paths.PENDING_DIR.iterdir()):
         if not f.is_file():
             continue
-        song = want.get(_md5(f))
+        song = want.get(paths.md5_file(f))
         if song:
             dest = f.name if dry_run else str(move_into(f, paths.PROCESSED_DIR))
             moved.append((f.name, song, dest))

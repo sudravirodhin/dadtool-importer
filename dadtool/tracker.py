@@ -7,8 +7,8 @@ analyzer downstream is backend-agnostic.
 """
 from __future__ import annotations
 
-import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from . import paths
 
 WORKER = paths.REPO_ROOT / "scripts" / "beat_this_worker.py"
 BEAT_CACHE = paths.CACHE_DIR / "beat_cache.json"  # raw tracker output, keyed by audio hash
+_BEAT_CACHE_MEM: tuple[tuple[Path, int, int] | None, dict] = (None, {})
 
 
 def _beat_this_python() -> str | None:
@@ -74,26 +75,31 @@ def beats_from_librosa(audio_path) -> dict:
 
 
 def _audio_key(path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()[:24]
+    return paths.sha256_file(path)[:24]
 
 
 def _load_beat_cache() -> dict:
-    if BEAT_CACHE.exists():
-        try:
-            return json.loads(BEAT_CACHE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pass
-    return {}
+    global _BEAT_CACHE_MEM
+    if not BEAT_CACHE.exists():
+        _BEAT_CACHE_MEM = (None, {})
+        return {}
+    try:
+        st = BEAT_CACHE.stat()
+        sig = (BEAT_CACHE, st.st_mtime_ns, st.st_size)
+        if _BEAT_CACHE_MEM[0] == sig:
+            return _BEAT_CACHE_MEM[1]
+        data = json.loads(BEAT_CACHE.read_text(encoding="utf-8"))
+        _BEAT_CACHE_MEM = (sig, data)
+        return data
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def get_beats(audio_path, use_cache: bool = True) -> dict:
     """beat_this if configured + reachable, else librosa. Raw output is cached by
     audio-content hash, so the neural model runs at most once per song even across
     analyzer-logic changes."""
+    global _BEAT_CACHE_MEM
     key = None
     cache = None
     if use_cache:
@@ -112,5 +118,12 @@ def get_beats(audio_path, use_cache: bool = True) -> dict:
             cache = _load_beat_cache()
         cache[key] = result
         paths.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        BEAT_CACHE.write_text(json.dumps(cache), encoding="utf-8")
+        tmp = BEAT_CACHE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, BEAT_CACHE)
+        try:
+            st = BEAT_CACHE.stat()
+            _BEAT_CACHE_MEM = ((BEAT_CACHE, st.st_mtime_ns, st.st_size), cache)
+        except OSError:
+            pass
     return result

@@ -8,20 +8,11 @@ path wildcards — are handled correctly.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
 
-_CHUNK = 1024 * 1024
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(_CHUNK), b""):
-            h.update(block)
-    return h.hexdigest()
+from .paths import sha256_file
 
 
 def snapshot_tree(root: Path) -> dict:

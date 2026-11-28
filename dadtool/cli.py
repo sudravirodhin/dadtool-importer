@@ -40,9 +40,11 @@ def cmd_diff(args) -> None:
     print(f"\nadded={len(d['added'])} removed={len(d['removed'])} changed={len(d['changed'])}")
 
 
-def _sanitize(name: str) -> str:
-    bad = '<>:"/\\|?*'
-    return "".join("_" if c in bad else c for c in name).strip()
+def _refuse_if_running(hint: str = "") -> None:
+    try:
+        gamestate.refuse_if_running()
+    except RuntimeError as e:
+        raise SystemExit(f"{e}{hint}")
 
 
 def _resolve_audio(song: str):
@@ -70,7 +72,7 @@ def cmd_preview(args) -> None:
     r = analyzer.analyze(str(audio))
     final_period = 60.0 / r.final_bpm if r.final_bpm > 0 else r.beat_period_s
     bar_period = r.beat_period_s * 4  # musical bar (pre-floor beat * 4)
-    out = paths.REPO_ROOT / "previews" / f"{_sanitize(name)}.preview.wav"
+    out = paths.REPO_ROOT / "previews" / f"{paths.sanitize_filename(name)}.preview.wav"
     seconds = None if args.full else args.seconds
     path, sr, dur = preview.make_click_preview(
         str(audio), str(out), final_period, r.first_downbeat_s,
@@ -123,25 +125,10 @@ def cmd_write(args) -> None:
         print(json.dumps(r, indent=2, ensure_ascii=False))
 
 
-def _imported_songs() -> list[str]:
-    base = paths.imported_songs_dir()
-    return sorted(p.name for p in base.iterdir() if p.is_dir()
-                  and (p / "Meta.json").exists() and (p / "Audio.ogg").exists())
-
-
-def _ns(ad: dict):
-    import types
-    return types.SimpleNamespace(final_bpm=ad["final_bpm"],
-                                 first_downbeat_s=ad["first_downbeat_s"],
-                                 start_time_s=ad["start_time_s"],
-                                 end_trim_s=ad.get("end_trim_s", 0.0),
-                                 bpm_sections=ad.get("bpm_sections", []))
-
-
 def cmd_batch(args) -> None:
-    from . import analyzer, backup, cache as cm, gamestate, meta, overrides as om, writer
+    from . import analyzer, backup, cache as cm, meta, overrides as om, writer
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
+    songs = paths.imported_songs()
     if args.limit:
         songs = songs[: args.limit]
     print(f"{len(songs)} song(s)")
@@ -182,12 +169,15 @@ def cmd_batch(args) -> None:
         if risky:
             flagged.append(song)
         tag = "*" if risky else " "
+        res_obj = analyzer.AnalysisResult.from_dict(ad)
         if args.dry_run:
-            new = writer.build_meta(meta_dict, _ns(ad), ov)
+            new = writer.build_meta(meta_dict, res_obj, ov)
             print(f" {tag}DRY  {song[:42]:42} {str(meta_dict.get('tempo')):>8}->{str(new['tempo']):<8} "
                   f"off {new['beatOffset']:>4} conf {ad['confidence']:.2f} {ad['consistency'][:4]} [{src}]")
         else:
-            res = writer.write_song(song, _ns(ad), ov, do_backup=False)
+            if src == "fresh":
+                _refuse_if_running("; stopping batch")
+            res = writer.write_song(song, res_obj, ov, do_backup=False, run_preflight=False)
             n_ok += int(res["verified"])
             n_fail += int(not res["verified"])
             print(f" {tag}{'OK ' if res['verified'] else 'FAIL'} {song[:42]:42} tempo {str(res['written']['tempo']):>8} "
@@ -203,9 +193,9 @@ def cmd_batch(args) -> None:
 
 
 def cmd_restore(args) -> None:
-    from . import backup, cache as cm, meta, overrides as om, writer
+    from . import analyzer, backup, cache as cm, meta, overrides as om, writer
     base = paths.imported_songs_dir()
-    ok, msgs = writer.preflight()
+    ok, msgs = writer.preflight(allow_running=args.dry_run)
     for m in msgs:
         print("  preflight:", m)
     if not ok:
@@ -215,7 +205,7 @@ def cmd_restore(args) -> None:
     cache = cm.load()
     ov_all = om.load()
     n_ok = n_nocache = n_skip = n_fail = 0
-    for song in _imported_songs():
+    for song in paths.imported_songs():
         b = base / song
         meta_dict, _ = meta.read_meta(b / "Meta.json")
         ov = om.for_song(song, ov_all)
@@ -230,7 +220,10 @@ def cmd_restore(args) -> None:
         if args.dry_run:
             print(f"   would restore {song[:42]:42} -> tempo {entry['analysis']['final_bpm']}")
             continue
-        res = writer.write_song(song, _ns(entry["analysis"]), ov, do_backup=False)
+        res = writer.write_song(
+            song, analyzer.AnalysisResult.from_dict(entry["analysis"]), ov,
+            do_backup=False, run_preflight=False,
+        )
         n_ok += int(res["verified"])
         n_fail += int(not res["verified"])
     print(f"\nrestored={n_ok} no_cache={n_nocache} skipped={n_skip} failed={n_fail}")
@@ -299,15 +292,14 @@ def cmd_watch(args) -> None:
 
 def cmd_rename(args) -> None:
     import time
-    from . import backup, gamestate, meta, metadata
-    running = gamestate.is_game_running()
-    if running and not args.dry_run:
-        raise SystemExit(f"game is running ({', '.join(running)}); quit it or use --dry-run")
+    from . import backup, meta, metadata
+    if not args.dry_run:
+        _refuse_if_running(" (quit it or use --dry-run)")
     base = paths.imported_songs_dir()
     if not args.dry_run:
         print("backup:", backup.backup_saved(reason="rename via acoustid"))
     changed = same = nomatch = 0
-    for song in _imported_songs():
+    for song in paths.imported_songs():
         mj = base / song / "Meta.json"
         data, enc = meta.read_meta(mj)
         title, artist = metadata.from_acoustid(base / song / "Audio.ogg")
@@ -331,12 +323,11 @@ def cmd_rename(args) -> None:
 def cmd_relabel(args) -> None:
     """One-time pass: rewrite songName to '<artist> - <title>' (so the in-game list sorts
     by artist) and blank performedBy. Uses each song's stored artist/title; idempotent."""
-    from . import backup, gamestate, meta, metadata
+    from . import backup, meta, metadata
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
-    running = gamestate.is_game_running()
-    if running and not args.dry_run:
-        raise SystemExit(f"game is running ({', '.join(running)}); quit it or use --dry-run")
+    songs = paths.imported_songs()
+    if not args.dry_run:
+        _refuse_if_running(" (quit it or use --dry-run)")
     rows, no_artist = [], 0
     for song in songs:
         mj = base / song / "Meta.json"
@@ -374,15 +365,14 @@ def cmd_relabel(args) -> None:
 
 def cmd_normalize(args) -> None:
     import os
-    from . import backup, gamestate, loudness, meta
-    running = gamestate.is_game_running()
-    if running and not args.dry_run:
-        raise SystemExit(f"game is running ({', '.join(running)}); quit it or use --dry-run")
+    from . import backup, loudness, meta
+    if not args.dry_run:
+        _refuse_if_running(" (quit it or use --dry-run)")
     base = paths.imported_songs_dir()
     if not args.dry_run:
         print("backup:", backup.backup_saved(reason="loudness normalize"))
     done = skipped = 0
-    for song in (args.songs or _imported_songs()):
+    for song in (args.songs or paths.imported_songs()):
         ogg = base / song / "Audio.ogg"
         if not ogg.exists():
             continue
@@ -412,7 +402,7 @@ def cmd_normalize(args) -> None:
 def cmd_list(args) -> None:
     from . import meta
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
+    songs = paths.imported_songs()
     if not songs:
         print("no imported songs")
         return
@@ -482,9 +472,9 @@ def _select_songs(args, songs: list[str], base) -> list[str]:
 def cmd_remove(args) -> None:
     import shutil
 
-    from . import backup, gamestate, meta
+    from . import backup, meta
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
+    songs = paths.imported_songs()
     if not songs:
         print("no imported songs to remove")
         return
@@ -519,9 +509,7 @@ def cmd_remove(args) -> None:
         print("\ndry-run: nothing deleted")
         return
 
-    procs = gamestate.is_game_running()
-    if procs:
-        raise SystemExit(f"game is running ({', '.join(procs)}); close it before removing songs")
+    _refuse_if_running(" — close it before removing songs")
 
     if not args.yes:
         try:
@@ -601,7 +589,7 @@ def cmd_playlist_list(args) -> None:
 def cmd_playlist_create(args) -> None:
     from . import playlist
     base = paths.imported_songs_dir()
-    sel = _match_songs(args.terms, _imported_songs(), base)
+    sel = _match_songs(args.terms, paths.imported_songs(), base)
     if not sel:
         print("no songs matched (run `list` to see names)")
         return
@@ -617,21 +605,19 @@ def cmd_playlist_create(args) -> None:
 
 
 def cmd_playlist_delete(args) -> None:
-    from . import backup, gamestate, playlist
+    from . import backup, playlist
     if not any(p.get("name") == args.name for p in playlist.read_all()):
         print(f"no playlist named {args.name!r}")
         return
-    procs = gamestate.is_game_running()
-    if procs:
-        raise SystemExit(f"game is running ({', '.join(procs)}); close it first")
+    _refuse_if_running(" — close it first")
     print("backup:", backup.backup_saved(reason=f"delete playlist {args.name}"))
     removed = playlist.delete_by_name(args.name)
     print(f"deleted {len(removed)} file(s). Restart the game to see the change.")
 
 
 def cmd_playlist_auto(args) -> None:
-    from . import backup, gamestate, playlist
-    songs = _imported_songs()
+    from . import backup, playlist
+    songs = paths.imported_songs()
     groups: dict[str, list] = {}
     no_album = 0
     for s in songs:
@@ -656,9 +642,7 @@ def cmd_playlist_auto(args) -> None:
     if args.dry_run:
         print("\ndry-run: no playlists written")
         return
-    procs = gamestate.is_game_running()
-    if procs:
-        raise SystemExit(f"game is running ({', '.join(procs)}); close it first")
+    _refuse_if_running(" — close it first")
     print("\nbackup:", backup.backup_saved(reason="playlist auto"))
     ok = 0
     for album_name, folders in plans:
@@ -669,23 +653,8 @@ def cmd_playlist_auto(args) -> None:
 
 
 def cmd_challenge_plan(args) -> None:
-    from . import challenge, meta
-    base = paths.imported_songs_dir()
-    songs = _imported_songs()
-    matches = [s for s in songs if args.song.lower() in s.lower()]
-    if not matches:
-        for s in songs:
-            try:
-                d, _ = meta.read_meta(base / s / "Meta.json")
-                if args.song.lower() in (d.get("songName") or "").lower():
-                    matches.append(s)
-            except Exception:  # noqa: BLE001
-                pass
-    if not matches:
-        raise SystemExit(f"no song matching {args.song!r}")
-    folder = matches[0]
-    if len(matches) > 1:
-        print(f"(multiple matches; using {folder!r})")
+    from . import challenge
+    folder = _resolve_song(args.song, warn_multiple=True)
     pl = challenge.plan(challenge.profile(folder), args.difficulty)
     print(f"\n{pl['name']}  |  {pl['tempo']:.0f} BPM (x{pl['tempo_factor']} tempo factor)  |  "
           f"song {pl['song_s']:.0f}s  |  intensity {pl['overall_intensity']}  |  diff scale x{pl['scale']}")
@@ -700,21 +669,25 @@ def cmd_challenge_plan(args) -> None:
     print("  NOTE: planner only (nothing written). BASE_CLEAR_S is a placeholder until one playtest calibrates it.")
 
 
-def _resolve_song(term):
+def _resolve_song(term: str, *, warn_multiple: bool = False) -> str:
     from . import meta
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
-    for s in songs:
-        if term.lower() in s.lower():
-            return s
-    for s in songs:
-        try:
-            d, _ = meta.read_meta(base / s / "Meta.json")
-            if term.lower() in (d.get("songName") or "").lower():
-                return s
-        except Exception:  # noqa: BLE001
-            pass
-    raise SystemExit(f"no song matching {term!r}")
+    songs = paths.imported_songs()
+    low = term.lower()
+    matches = [s for s in songs if low in s.lower()]
+    if not matches:
+        for s in songs:
+            try:
+                d, _ = meta.read_meta(base / s / "Meta.json")
+                if low in (d.get("songName") or "").lower():
+                    matches.append(s)
+            except Exception:  # noqa: BLE001
+                pass
+    if not matches:
+        raise SystemExit(f"no song matching {term!r}")
+    if warn_multiple and len(matches) > 1:
+        print(f"(multiple matches; using {matches[0]!r})")
+    return matches[0]
 
 
 def _boss_mode(args):
@@ -744,9 +717,9 @@ def cmd_challenge_generate(args) -> None:
 
 def cmd_challenge_sync(args) -> None:
     import shutil
-    from . import backup, challenge, gamestate, meta
+    from . import backup, challenge, meta
     base = paths.imported_songs_dir()
-    songs = _imported_songs()
+    songs = paths.imported_songs()
     if not songs:
         print("no imported songs")
         return
@@ -769,9 +742,7 @@ def cmd_challenge_sync(args) -> None:
             print(f"  ... (+{len(plans) - (args.limit or 15)} more)")
         print("\ndry-run: nothing written")
         return
-    procs = gamestate.is_game_running()
-    if procs:
-        raise SystemExit(f"game is running ({', '.join(procs)}); close it first")
+    _refuse_if_running(" — close it first")
     print("backup:", backup.backup_saved(reason="challenge sync"))
     if args.purge:
         for nm in existing_auto:
@@ -791,7 +762,7 @@ def cmd_challenge_sync(args) -> None:
 
 
 def cmd_lyrics(args) -> None:
-    from . import gamestate, lyrics, meta
+    from . import lyrics, meta
     base = paths.imported_songs_dir()
     out = Path(args.out) if args.out else lyrics.cache_dir()
     if not lyrics.mod_installed(out):
@@ -836,13 +807,11 @@ def cmd_lyrics(args) -> None:
             if args.dry_run:
                 print(f"would back up + wipe {out}, then regenerate ALL imported songs")
             else:
-                procs = gamestate.is_game_running()
-                if procs:
-                    raise SystemExit(f"game is running ({', '.join(procs)}); close it first")
+                _refuse_if_running(" — close it first")
                 pres = lyrics.purge_cache(args.out)
                 print(f"purged {pres['removed']} cache file(s); backup: {pres['backup']}")
         todo = []
-        for folder in _imported_songs():
+        for folder in paths.imported_songs():
             try:
                 m, _ = meta.read_meta(base / folder / "Meta.json")
             except Exception:  # noqa: BLE001
@@ -869,9 +838,7 @@ def cmd_lyrics(args) -> None:
                 print("  " + f)
             print("\ndry-run: nothing written")
             return
-        procs = gamestate.is_game_running()
-        if procs:
-            raise SystemExit(f"game is running ({', '.join(procs)}); close it first")
+        _refuse_if_running(" — close it first")
         ok = miss = fail = 0
         for i, folder in enumerate(todo, 1):
             if gamestate.is_game_running():  # re-check each song: a long batch must never write while the game is up

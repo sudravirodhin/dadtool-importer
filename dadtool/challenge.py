@@ -131,9 +131,7 @@ def _boss_count(scale: float) -> int:
 
 def auto_name(song_name: str) -> str:
     """Canonical name for an auto-generated challenge ('Auto - ' marks it for sync --purge)."""
-    import re
-    n = re.sub(r'[<>:"/\\|?*]', "", f"Auto - {song_name}").strip()
-    return n or "Auto Challenge"
+    return paths.sanitize_filename(f"Auto - {song_name}", replacement="", fallback="Auto Challenge")
 
 
 AUTO_PREFIX = "Auto - "
@@ -224,10 +222,7 @@ def build_challenge(folder: str, name: str, difficulty: str = "auto",
 
 def write_challenge(name: str, challenge: dict, *, do_backup: bool = True,
                     allow_running: bool = False) -> dict:
-    if not allow_running:
-        procs = gamestate.is_game_running()
-        if procs:
-            raise RuntimeError(f"game is running ({', '.join(procs)}); refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
     if do_backup:
         backup.backup_saved(reason=f"challenge '{name}'")
     dest = paths.saved_dir() / "UserChallenges" / name / "Meta.json"

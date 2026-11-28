@@ -157,10 +157,13 @@ def preflight(allow_running: bool = False) -> tuple[bool, list[str]]:
 
 # ---------------------------------------------------------------------------
 def write_song(song: str, result=None, overrides: dict | None = None,
-               do_backup: bool = True, allow_running: bool = False) -> dict:
-    ok, msgs = preflight(allow_running=allow_running)
-    if not ok:
-        raise RuntimeError("; ".join(msgs))
+               do_backup: bool = True, allow_running: bool = False,
+               run_preflight: bool = True) -> dict:
+    msgs: list[str] = []
+    if run_preflight:
+        ok, msgs = preflight(allow_running=allow_running)
+        if not ok:
+            raise RuntimeError("; ".join(msgs))
 
     mj = paths.imported_songs_dir() / song / "Meta.json"
     if not mj.exists():

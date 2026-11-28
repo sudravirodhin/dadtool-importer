@@ -11,7 +11,6 @@ The song appears in-game, pre-synced, on the next launch.
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import random
 import shutil
@@ -19,19 +18,6 @@ import tempfile
 from pathlib import Path
 
 from . import analyzer, backup, gamestate, meta, metadata, paths, writer
-
-
-def _md5(path) -> str:
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def _sanitize_folder(name: str) -> str:
-    cleaned = "".join("_" if c in '<>:"/\\|?*' else c for c in name).strip().rstrip(".")
-    return cleaned or "song"
 
 
 def transcode_to_ogg(src, dest_ogg, target_sr: int = 48000, normalize: bool = True) -> None:
@@ -55,8 +41,10 @@ def transcode_to_ogg(src, dest_ogg, target_sr: int = 48000, normalize: bool = Tr
         raise RuntimeError(f"ffmpeg transcode failed: {proc.stderr.strip()[-300:]}")
 
 
-def existing_unique_ids() -> set[int]:
-    ids = set()
+def _scan_existing_songs() -> tuple[dict[str, str], set[int]]:
+    """Scan ImportedSongs once to collect ``({originalAudioFileHash: folder}, {uniqueId})``."""
+    hashes: dict[str, str] = {}
+    ids: set[int] = set()
     base = paths.imported_songs_dir()
     if base.exists():
         for d in base.iterdir():
@@ -64,11 +52,18 @@ def existing_unique_ids() -> set[int]:
             if mj.exists():
                 try:
                     data, _ = meta.read_meta(mj)
+                    h = data.get("originalAudioFileHash")
+                    if h:
+                        hashes[str(h)] = d.name
                     if isinstance(data.get("uniqueId"), int):
                         ids.add(data["uniqueId"])
                 except Exception:  # noqa: BLE001
                     logging.debug("corrupt Meta.json skipped: %s", mj)
-    return ids
+    return hashes, ids
+
+
+def existing_unique_ids() -> set[int]:
+    return _scan_existing_songs()[1]
 
 
 def _new_unique_id(taken: set) -> int:
@@ -90,20 +85,7 @@ class DuplicateSongError(Exception):
 
 def existing_hashes() -> dict[str, str]:
     """Map {originalAudioFileHash: folder} over imported songs, for dedup-on-import."""
-    out: dict = {}
-    base = paths.imported_songs_dir()
-    if base.exists():
-        for d in base.iterdir():
-            mj = d / "Meta.json"
-            if mj.exists():
-                try:
-                    data, _ = meta.read_meta(mj)
-                    h = data.get("originalAudioFileHash")
-                    if h:
-                        out[str(h)] = d.name
-                except Exception:  # noqa: BLE001
-                    logging.debug("corrupt Meta.json skipped: %s", mj)
-    return out
+    return _scan_existing_songs()[0]
 
 
 def _run_auto_extras(folder: str, song_name: str) -> None:
@@ -136,15 +118,14 @@ def external_import(source_path, song_name=None, artist=None, folder=None,
     source_path = Path(source_path)
     if not source_path.exists():
         raise FileNotFoundError(source_path)
-    running = gamestate.is_game_running()
-    if running and not allow_running:
-        raise RuntimeError(f"game is running ({', '.join(running)}); refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
 
     # Dedup: refuse a byte-identical re-import (same source as an existing song). Checked
     # before any transcode/analysis so it fails fast. `dedupe=False` forces it through.
-    src_hash = _md5(source_path)
+    src_hash = paths.md5_file(source_path)
+    hashes, taken_ids = _scan_existing_songs()
     if dedupe:
-        dup = existing_hashes().get(src_hash)
+        dup = hashes.get(src_hash)
         if dup:
             raise DuplicateSongError(dup, src_hash)
 
@@ -152,7 +133,7 @@ def external_import(source_path, song_name=None, artist=None, folder=None,
     song_name = song_name or lt
     artist = artist if artist is not None else la
     disp_name, disp_perf = metadata.display_label(song_name, artist)  # artist-first label
-    folder = folder or _sanitize_folder(source_path.stem)
+    folder = folder or paths.sanitize_filename(source_path.stem, fallback="song")
     dest = paths.imported_songs_dir() / folder
     if dest.exists():
         raise FileExistsError(f"song folder already exists: {dest}")
@@ -165,7 +146,7 @@ def external_import(source_path, song_name=None, artist=None, folder=None,
     result = analyzer.analyze(str(ogg))
     base_meta = {
         "version": 1,
-        "uniqueId": _new_unique_id(existing_unique_ids()),
+        "uniqueId": _new_unique_id(taken_ids),
         "songName": disp_name,
         "performedBy": disp_perf,
         "writtenBy": [],
@@ -212,9 +193,7 @@ def reimport(source_path, folder, *, do_backup: bool = True,
     source_path = Path(source_path)
     if not source_path.exists():
         raise FileNotFoundError(source_path)
-    running = gamestate.is_game_running()
-    if running and not allow_running:
-        raise RuntimeError(f"game is running ({', '.join(running)}); refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
 
     dest = paths.imported_songs_dir() / folder
     old_mj = dest / "Meta.json"
@@ -245,7 +224,7 @@ def reimport(source_path, folder, *, do_backup: bool = True,
         "startSongOffset": 0,
         "endSongOffset": 0,
         "uEAssetName": old.get("uEAssetName", folder),
-        "originalAudioFileHash": _md5(source_path),        # NEW audio
+        "originalAudioFileHash": paths.md5_file(source_path),        # NEW audio
         "originalAudioFilePath": str(source_path).replace("\\", "/"),
     }
     new = writer.build_meta(base_meta, result, overrides=None)

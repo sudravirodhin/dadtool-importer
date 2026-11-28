@@ -22,15 +22,21 @@ Lyrics are generated per-user at import time; never bundle them in mod releases.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 from . import gamestate, meta, paths
+from .lrc_common import (
+    DURATION_TOLERANCE_S,
+    LRCLIB_URL as LRCLIB,
+    fetch_lrclib,
+    format_ts as _ts,
+    read_lrc_tags as _read_lrc_tags,
+    write_no_bom as _write_no_bom,
+)
 
 WORKER = paths.REPO_ROOT / "scripts" / "lrcgen_worker.py"
 MODELS_DIR = paths.REPO_ROOT / "lyrics_lab" / "models"        # cached large-v3 lives here
@@ -100,13 +106,10 @@ def purge_cache(out_dir=None) -> dict:
 # --------------------------------------------------------------------------- built-ins
 # Built-in (packed) game songs can't be imported/ASR'd by dadtool, so the mod queues them
 # to _requests.jsonl and dadtool fetches their lyrics online (LRClib), matched on duration.
-LRCLIB = "https://lrclib.net"
-_UA = "dadtool-lyrics/1.0 (+https://lrclib.net)"
 # Generic/placeholder titles we won't fuzzy-fetch (the game's blank "No Song" asset would
 # otherwise grab another track's lyrics).
 _PLACEHOLDER_TITLES = {"", "no song", "untitled", "no title", "none", "no lyrics"}
 _OST_CACHE = paths.CACHE_DIR / "lyrics_ost_asr.json"
-DURATION_TOLERANCE_S = 8     # LRClib duration-matching tolerance (seconds)
 
 
 def _load_ost_cache() -> dict:
@@ -118,50 +121,9 @@ def _load_ost_cache() -> dict:
 
 def _save_ost_cache(c: dict) -> None:
     paths.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    _OST_CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
-
-
-def _lrclib_get(path: str, params: dict):
-    url = LRCLIB + path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.status, json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        return e.code, None
-    except Exception:  # noqa: BLE001  (network/parse: treat as no-result)
-        return 0, None
-
-
-def fetch_lrclib(artist: str, title: str, duration: int = 0) -> str | None:
-    """Synced LRC text from LRClib, matched on artist/title/DURATION (so we get the right
-    version). Falls back to a duration-closest search hit. Returns None if nothing synced."""
-    if artist and title:
-        params = {"artist_name": artist, "track_name": title}
-        if duration:
-            params["duration"] = int(duration)
-        st, data = _lrclib_get("/api/get", params)
-        if st == 200 and data and data.get("syncedLyrics"):
-            return data["syncedLyrics"]
-    q = {}
-    if title:
-        q["track_name"] = title
-    if artist:
-        q["artist_name"] = artist
-    if not q and title:
-        q = {"q": title}
-    st, results = _lrclib_get("/api/search", q)
-    if st == 200 and isinstance(results, list):
-        best, best_score = None, None
-        for c in results:
-            if not c.get("syncedLyrics"):
-                continue
-            score = abs((c.get("duration") or 0) - (duration or 0))
-            if best is None or score < best_score:
-                best, best_score = c, score
-        if best and (not duration or best_score <= DURATION_TOLERANCE_S):
-            return best["syncedLyrics"]
-    return None
+    tmp = _OST_CACHE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _OST_CACHE)
 
 
 def _fetch_synced_text(artist: str, title: str, duration: int = 0) -> str | None:
@@ -215,11 +177,11 @@ def _index_soundtrack(dirs) -> dict:
     return idx
 
 
-def _find_soundtrack(title: str, dirs) -> Path | None:
+def _find_soundtrack(title: str, dirs, *, index: dict | None = None) -> Path | None:
     """Exact normalized-title match in the soundtrack (e.g. 'Hyper Sunrise' -> 05_HyperSunrise.mp3),
     with a fallback that strips a parenthetical suffix ('Echolokators (Radio Edit)' -> 'Echolokators').
     Still exact on the cleaned title -- avoids 'Mission' grabbing 'Mission_BOSS_RMX'."""
-    idx = _index_soundtrack(dirs)
+    idx = index if index is not None else _index_soundtrack(dirs)
     k = _normalize(title)
     if k and k in idx:
         return idx[k]
@@ -374,6 +336,8 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
     if limit:
         todo = todo[:limit]
 
+    st_index = _index_soundtrack(st_dirs) if todo else {}
+
     def _label(e):
         return f"{(e.get('artist') or '?')} - {e.get('title') or e.get('songName') or '?'}"
 
@@ -381,7 +345,7 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
         rows = []
         for e in todo:
             key = str(e.get("key"))
-            audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs)
+            audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs, index=st_index)
             if audio:
                 label = f"OST:{audio.name}"
             else:
@@ -389,8 +353,7 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                 label = f"FMOD:{bank_path.name}" if bank_path else "online-or-miss"
             rows.append((key, _label(e), label))
         return {"requests": len(entries), "todo": len(todo), "ok": 0, "miss": 0, "songs": rows}
-    if not allow_running and gamestate.is_game_running():
-        raise RuntimeError("game is running; refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
 
     ok = miss = 0
     songs = []
@@ -440,7 +403,7 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                     audio = None
 
         if not audio:
-            audio = _find_soundtrack(title, st_dirs)
+            audio = _find_soundtrack(title, st_dirs, index=st_index)
 
         if audio:
             ck = str(bank_path) if bank_path else str(audio)
@@ -465,14 +428,16 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
 
             if data and not data.get("instrumental") and data.get("lines"):
                 source_lbl = "built-in FMOD" if bank_path else "built-in OST"
+                out_lines = [dict(l) for l in data["lines"]]
+                out_transcript = data.get("transcript") or ""
                 if eff_transliterate:
-                    for l in data["lines"]:
+                    for l in out_lines:
                         l["text"] = transliterate_line(l["text"])
-                    if data.get("transcript"):
-                        data["transcript"] = "\n".join(transliterate_line(ln) for ln in data["transcript"].splitlines())
-                _write_no_bom(lrc_p, _format_lrc(title, artist, data["lines"],
+                    if out_transcript:
+                        out_transcript = "\n".join(transliterate_line(ln) for ln in out_transcript.splitlines())
+                _write_no_bom(lrc_p, _format_lrc(title, artist, out_lines,
                                                  f"dadtool ASR ({source_lbl}) - DRAFT"))
-                _write_no_bom(out / f"{key}.txt", (data.get("transcript") or "") + "\n")
+                _write_no_bom(out / f"{key}.txt", out_transcript + "\n")
                 if miss_p.exists():
                     miss_p.unlink()
                 ok += 1
@@ -490,26 +455,6 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
 # and remap for consistent title/artist normalization.
 
 
-def _read_lrc_tags(path) -> tuple:
-    """First [ti:]/[ar:] tags from an .lrc (used to match an orphan to a queued request)."""
-    ti = ar = None
-    try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:15]:
-            if ti is None:
-                m = re.match(r"\s*\[ti:(.*)\]\s*$", line, re.I)
-                if m:
-                    ti = m.group(1).strip()
-            if ar is None:
-                m = re.match(r"\s*\[ar:(.*)\]\s*$", line, re.I)
-                if m:
-                    ar = m.group(1).strip()
-            if ti is not None and ar is not None:
-                break
-    except Exception:  # noqa: BLE001
-        pass
-    return ti, ar
-
-
 def remap(out_dir=None, *, dry_run: bool = False, allow_running: bool = False) -> dict:
     """Preserve lyrics across a built-in KEY change. For each newly-queued request whose
     <key>.lrc doesn't exist, find an orphaned <oldkey>.lrc whose [ti:]/[ar:] match the
@@ -520,8 +465,8 @@ def remap(out_dir=None, *, dry_run: bool = False, allow_running: bool = False) -
     out = Path(out_dir) if out_dir else cache_dir()
     if not mod_installed(out):
         raise RuntimeError(f"lyrics target not found ({out}); the Marquee mod isn't installed")
-    if not dry_run and not allow_running and gamestate.is_game_running():
-        raise RuntimeError("game is running; refusing to write")
+    if not dry_run:
+        gamestate.refuse_if_running(allow=allow_running)
 
     imported_keys = set()                      # never remap a valid imported song's lyrics away
     base = paths.imported_songs_dir()
@@ -602,13 +547,6 @@ def _artist_title(m: dict) -> tuple[str, str]:
     else:
         artist, title = "", name
     return artist, title
-
-
-def _ts(t: float) -> str:
-    if not t or t < 0:
-        t = 0.0
-    m = int(t // 60)
-    return f"{m:02d}:{t - m * 60:05.2f}"
 
 
 def _run_worker(audio, title, artist, reference, model, timeout: int = 1800) -> dict:
@@ -704,10 +642,6 @@ def transliterate_lrc(text: str) -> str:
     return "\n".join(out_lines) + "\n"
 
 
-def _write_no_bom(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8", newline="\n")  # utf-8 (no BOM), LF endings
-
-
 def _format_lrc(title: str, artist: str, lines: list[dict], by: str = BY_TAG) -> str:
     head = []
     if title:
@@ -724,10 +658,7 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
              transliterate: bool = False) -> dict:
     """Generate (or refresh) the .lrc for an imported song folder. Writes into the mod
     cache (or out_dir). Refuses while the game is running unless allow_running."""
-    if not allow_running:
-        procs = gamestate.is_game_running()
-        if procs:
-            raise RuntimeError(f"game is running ({', '.join(procs)}); refusing to write")
+    gamestate.refuse_if_running(allow=allow_running)
 
     out = Path(out_dir) if out_dir else cache_dir()
     if not mod_installed(out):

@@ -22,8 +22,13 @@ import difflib
 import json
 import re
 import sys
-import urllib.parse
-import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from dadtool.lrc_common import clean_title, fetch_lrclib as _shared_fetch_lrclib, parse_lrc_lines
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -101,19 +106,6 @@ def _line_script(text: str):
     return max(counts, key=counts.get) if counts else None
 
 
-def ts(t):
-    if not t or t < 0:
-        t = 0.0
-    m = int(t // 60)
-    return f"{m:02d}:{t - m * 60:05.2f}"
-
-
-def clean_title(title):
-    t = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", title)              # drop (Remix)/(Official..)/[..]
-    t = re.sub(r"\s*(feat\.|ft\.|featuring)\s.*$", "", t, flags=re.I)
-    return t.strip() or title.strip()
-
-
 def fetch_reference(artist, title):
     """Plain reference WORDS via syncedlyrics (timing is never taken from here). The DB
     may return a different version/language than the audio -- reconcile() guards against
@@ -140,58 +132,10 @@ def fetch_reference(artist, title):
     return out
 
 
-LRCLIB = "https://lrclib.net"
-_UA = "dadtool-lyrics/1.0 (+https://lrclib.net)"
-DURATION_TOLERANCE_S = 8
-
-
-def _lrclib_get(path: str, params: dict):
-    url = LRCLIB + path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return r.status, json.loads(r.read().decode("utf-8"))
-    except Exception as e:
-        log(f"[lrclib] request failed: {e}")
-        return 0, None
-
-
-def fetch_lrclib(artist: str, title: str, duration: float = 0.0) -> str | None:
-    if artist and title:
-        params = {"artist_name": artist, "track_name": title}
-        if duration > 0:
-            params["duration"] = int(duration)
-        st, data = _lrclib_get("/api/get", params)
-        if st == 200 and data and data.get("syncedLyrics"):
-            log(f"[lrclib] exact match found (duration={duration:.1f}s)")
-            return data["syncedLyrics"]
-
-    q = {}
-    if title:
-        q["track_name"] = title
-    if artist:
-        q["artist_name"] = artist
-    if not q and title:
-        q = {"q": title}
-    st, results = _lrclib_get("/api/search", q)
-    if st == 200 and isinstance(results, list):
-        best, best_score = None, None
-        for c in results:
-            if not c.get("syncedLyrics"):
-                continue
-            score = abs((c.get("duration") or 0) - (duration or 0))
-            if best is None or score < best_score:
-                best, best_score = c, score
-        if best and (duration == 0 or best_score <= DURATION_TOLERANCE_S):
-            log(f"[lrclib] search match found, score={best_score:.1f}s (target={duration:.1f}s)")
-            return best["syncedLyrics"]
-    return None
-
-
 def fetch_synced(artist, title, duration=0):
     """Try to get a SYNCED (timestamped) LRC online. Matches closest duration on LRClib first,
     falling back to syncedlyrics query. Returns (lines, ok)."""
-    res = fetch_lrclib(artist, title, duration)
+    res = _shared_fetch_lrclib(artist, title, duration, timeout=15, log_fn=log)
 
     if not res:
         try:
@@ -217,17 +161,7 @@ def fetch_synced(artist, title, duration=0):
     if not res:
         log("[synced] no synced lyrics found")
         return [], False
-    lines = []
-    for ln in res.splitlines():
-        m = re.match(r"\s*((?:\[\d{1,2}:\d{2}(?:\.\d{1,3})?\])+)(.*)", ln)
-        if not m:
-            continue
-        text = re.sub(r"<\d{1,2}:\d{2}(?:\.\d{1,3})?>", "", m.group(2)).strip()  # strip word stamps
-        if not text:
-            continue
-        for mm, ss in re.findall(r"\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]", m.group(1)):
-            lines.append({"t": round(int(mm) * 60 + float(ss), 2), "text": text})
-    lines.sort(key=lambda x: x["t"])
+    lines = parse_lrc_lines(res)
     log(f"[synced] {len(lines)} synced lines")
     return lines, len(lines) >= 4
 

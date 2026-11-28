@@ -16,7 +16,6 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-import librosa
 import numpy as np
 
 from . import tracker
@@ -251,6 +250,7 @@ def detect_silence_bounds(y, sr, rel_thresh=0.03, min_lead=1.0, min_trail=1.5, m
     """(start_s, end_trim_s): leading silence to skip and trailing silence to trim,
     only when the quiet stretch is prolonged (else 0). Threshold is relative to the
     track peak, so it targets true dead air, not quiet musical passages."""
+    import librosa
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=512)[0]
     if rms.size == 0:
         return 0.0, 0.0
@@ -298,6 +298,7 @@ def _empty_result(path, duration, sr, flags, source):
 
 
 def analyze(path: str) -> AnalysisResult:
+    import librosa
     info = tracker.get_beats(path)
     beats = clean_beats(np.array(sorted(float(b) for b in info.get("beats", []))))
     downbeats = np.array(sorted(float(d) for d in info.get("downbeats", [])))
