@@ -1,0 +1,41 @@
+# Repo search exclusions for LLM token efficiency (files remain readable by direct path)
+# Keep .cache/ searchable.
+
+# Multi-GB local data, caches, backups, and downloaded binaries
+backups/
+audio/
+lyrics_lab/
+previews/
+cache/
+snapshots/
+tools/
+
+# Python environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Local secrets & machine config
+dad_config.json
+.env
+
+# Media, binaries, archives, logs, and per-user lyric outputs
+*.flac
+*.ogg
+*.mp3
+*.wav
+*.m4a
+*.opus
+*.aac
+*.bin
+*.exe
+*.dll
+*.zip
+*.log
+*.lrc
+*.miss
+*.offset
+logs_*.txt
