@@ -43,6 +43,7 @@ from .lrc_common import (
 WORKER = paths.REPO_ROOT / "scripts" / "lrcgen_worker.py"
 MODELS_DIR = paths.REPO_ROOT / "lyrics_lab" / "models"        # cached large-v3 lives here
 BACKUP_DIR = paths.REPO_ROOT / "lyrics_lab" / "backup_existing"
+FMOD_AUDIO_CACHE_DIR = paths.CACHE_DIR / "fmod_audio"         # persistent built-in MP3 cache
 
 BY_TAG = "dadtool ASR (faster-whisper large-v3) - DRAFT, proof the .txt"
 
@@ -429,6 +430,138 @@ def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str, sample_
     return out_path
 
 
+def _fmod_manifest_path() -> Path:
+    return FMOD_AUDIO_CACHE_DIR / "_manifest.json"
+
+
+def _load_fmod_manifest() -> dict:
+    try:
+        return json.loads(_fmod_manifest_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _save_fmod_manifest(manifest: dict) -> None:
+    FMOD_AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = _fmod_manifest_path().with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _fmod_manifest_path())
+
+
+def _cached_fmod_audio_entry(
+    key: str,
+    bank_path: Path,
+    sample_index: int,
+    sample_name: str,
+    *,
+    force: bool = False,
+    manifest: dict | None = None,
+    save: bool = True,
+) -> tuple[Path, bool]:
+    """Return ``(mp3_path, was_reused)`` for a built-in FMOD stream, caching losslessly once."""
+    FMOD_AUDIO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    safe_key = paths.sanitize_filename(key, fallback="track")
+    mp3_path = FMOD_AUDIO_CACHE_DIR / f"{safe_key}.mp3"
+    st = bank_path.stat()
+    man = manifest if manifest is not None else _load_fmod_manifest()
+    rec = man.get(key)
+    if (
+        not force
+        and isinstance(rec, dict)
+        and rec.get("bank") == bank_path.name
+        and rec.get("bank_mtime_ns") == st.st_mtime_ns
+        and rec.get("bank_size") == st.st_size
+        and rec.get("sample_index") == sample_index
+        and rec.get("sample_name") == sample_name
+        and mp3_path.exists()
+        and mp3_path.stat().st_size > 0
+    ):
+        return mp3_path, True
+
+    import imageio_ffmpeg
+
+    tmp_src: Path | None = None
+    tmp_mp3 = FMOD_AUDIO_CACHE_DIR / f"_tmp_out_{safe_key}.mp3"
+    try:
+        tmp_src = _unpack_fmod_bank(bank_path, FMOD_AUDIO_CACHE_DIR, f"_tmp_{safe_key}", sample_index=sample_index)
+        ff = imageio_ffmpeg.get_ffmpeg_exe()
+        creationflags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if sys.platform == "win32" else 0
+        proc = subprocess.run(
+            [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(tmp_src),
+             "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(tmp_mp3)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            creationflags=creationflags,
+        )
+        if proc.returncode != 0 or not tmp_mp3.exists() or tmp_mp3.stat().st_size <= 0:
+            raise RuntimeError(f"ffmpeg mp3 encode failed: {(proc.stderr or '').strip()[-300:]}")
+        os.replace(tmp_mp3, mp3_path)
+    finally:
+        for stale in (tmp_src, tmp_mp3):
+            if stale and stale.exists():
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+
+    man[key] = {
+        "bank": bank_path.name,
+        "bank_mtime_ns": st.st_mtime_ns,
+        "bank_size": st.st_size,
+        "sample_index": sample_index,
+        "sample_name": sample_name,
+        "mp3": mp3_path.name,
+        "bytes": mp3_path.stat().st_size,
+    }
+    if save:
+        _save_fmod_manifest(man)
+    return mp3_path, False
+
+
+def _cached_fmod_audio(key: str, bank_path: Path, sample_index: int, sample_name: str) -> Path:
+    """Return persistent cached MP3 for an FMOD stream, extracting and encoding once on miss."""
+    mp3_path, _reused = _cached_fmod_audio_entry(key, bank_path, sample_index, sample_name)
+    return mp3_path
+
+
+def cache_fmod_audio(out_dir=None, *, keys: list[str] | None = None, force: bool = False) -> dict:
+    """Extract and persistently cache all built-in FMOD song streams as MP3s under cache/fmod_audio/."""
+    out = Path(out_dir) if out_dir else cache_dir()
+    entries = [e for e in _read_queue(out) if not e.get("isImported")]
+    wanted = {k.lower() for k in keys} if keys else None
+    if wanted is not None:
+        entries = [e for e in entries if str(e.get("key") or "").lower() in wanted]
+
+    manifest = _load_fmod_manifest()
+    cached = reused = skipped = failed = 0
+    rows = []
+    for e in entries:
+        key = str(e.get("key") or "")
+        src = _find_fmod_source(key)
+        if not src:
+            skipped += 1
+            rows.append((key, "SKIP", "no matching linear FMOD stream"))
+            continue
+        bank_path, sidx, sname, _sdur = src
+        try:
+            mp3_p, was_reused = _cached_fmod_audio_entry(
+                key, bank_path, sidx, sname, force=force, manifest=manifest, save=False,
+            )
+            if was_reused:
+                reused += 1
+                rows.append((key, "REUSED", mp3_p.name))
+            else:
+                cached += 1
+                rows.append((key, "CACHED", mp3_p.name))
+        except Exception as ex:  # noqa: BLE001
+            failed += 1
+            rows.append((key, "FAIL", str(ex)))
+    _save_fmod_manifest(manifest)
+    return {
+        "cached": cached, "reused": reused, "skipped": skipped,
+        "failed": failed, "dir": str(FMOD_AUDIO_CACHE_DIR), "rows": rows,
+    }
+
+
 def process_queue(out_dir=None, *, include_imported: bool = False, force: bool = False,
                   dry_run: bool = False, allow_running: bool = False, limit: int = 0,
                   transliterate: bool = False, fmod_only: bool = False,
@@ -530,10 +663,8 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                 audio = bank_path
             else:
                 try:
-                    temp_dir = paths.CACHE_DIR
-                    temp_dir.mkdir(parents=True, exist_ok=True)
-                    audio = _unpack_fmod_bank(bank_path, temp_dir, f"temp_{key}", sample_index=sample_idx)
-                    is_temp_audio = True
+                    audio = _cached_fmod_audio(key, bank_path, sample_idx, sample_name)
+                    is_temp_audio = False
                 except Exception as ex:
                     print(f"Warning: Failed to extract FMOD bank for {key}: {ex}",
                           file=sys.stderr, flush=True)
@@ -855,11 +986,13 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
     src = data.get("source", "asr")
     online_dur = float(data.get("online_duration") or 0.0)
     audio_dur = float(data.get("duration") or 0.0)
+    first_t = float(data["lines"][0]["t"]) if data.get("lines") else 0.0
     # Timing by source: ASR runs on trimmed shipped audio (0-based -> file); online synced
-    # LRCs are timed to the original release (-> subtract start_off), UNLESS the matched
-    # LRClib track's duration already matches the post-trim length (album-timed master).
+    # LRCs are timed to the original release (-> subtract start_off), UNLESS LRClib already
+    # matches the post-trim duration AND its opening lyric would otherwise clamp negative.
     album_timed = (
         src == "online" and start_off > 0.3 and online_dur > 0 and audio_dur > 0
+        and first_t < start_off
         and abs(online_dur - (audio_dur - start_off)) + 0.3 < abs(online_dur - audio_dur)
     )
     if timing == "auto":

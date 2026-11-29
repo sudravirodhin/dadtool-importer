@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Enforce UTF-8 output on Windows
@@ -62,6 +63,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fix", action="store_true", help="overwrite mismatched files with correct lyrics")
     ap.add_argument("--limit", type=int, default=0, help="limit number of files to process")
+    ap.add_argument("--imported-only", action="store_true",
+                    help="only validate imported songs (leave built-in PS_* tracks untouched)")
+    ap.add_argument("--upgrade-asr", action="store_true",
+                    help="upgrade cached ASR drafts when duration-matched LRClib lyrics exist")
+    ap.add_argument("--pace", type=float, default=0.15,
+                    help="delay in seconds between LRClib HTTP lookups (default 0.15)")
+    ap.add_argument("--force", action="store_true",
+                    help="allow overwriting even if LRClib has far fewer lines than cached")
     args = ap.parse_args()
 
     if args.fix:
@@ -117,6 +126,8 @@ def main() -> None:
                         log(f"Warning: Failed to parse Meta.json in {d.name}: {e}")
 
     lrc_files = sorted(ldir.glob("*.lrc"), key=lambda p: p.name)
+    if args.imported_only:
+        lrc_files = [p for p in lrc_files if p.stem in imported and not p.stem.startswith("PS_")]
     if args.limit > 0:
         lrc_files = lrc_files[: args.limit]
 
@@ -124,29 +135,32 @@ def main() -> None:
     print("| Key | Artist - Title | Duration (s) | Status | Details |")
     print("| --- | --- | --- | --- | --- |")
 
-    mismatches = fixed_count = ok_count = no_online_count = 0
+    mismatches = fixed_count = ok_count = no_online_count = stub_skip_count = 0
+    queried = 0
 
     for p in lrc_files:
         key = p.stem
         cached_text = p.read_text(encoding="utf-8", errors="replace")
         ti, ar = read_lrc_tags(cached_text)
+        header_text = "\n".join(ln for ln in cached_text.splitlines()[:8] if not re.match(r"^\s*\[\d", ln))
+        is_asr = ("ASR" in header_text or "faster-whisper" in header_text)
 
         duration = 0.0
         start_off = 0.0
         if key in imported:
             duration = get_audio_duration(imported[key]["path"])
             start_off = float(imported[key]["meta"].get("startSongOffset") or 0.0)
+            ia, it = lyrics._artist_title(imported[key]["meta"])
+            if not ti:
+                ti = it
+            if not ar:
+                ar = ia
         elif key in catalog:
             duration = float(catalog[key].get("durationSec") or 0.0)
-
-        if not ti or not ar:
-            if key in catalog:
-                ti = ti or catalog[key].get("title")
-                ar = ar or catalog[key].get("artist")
-            elif key in imported:
-                ia, it = lyrics._artist_title(imported[key]["meta"])
-                ti = ti or it
-                ar = ar or ia
+            if not ti:
+                ti = catalog[key].get("title")
+            if not ar:
+                ar = catalog[key].get("artist")
 
         if not ti:
             print(f"| {key} | Unknown Song | {duration:.1f} | SKIPPED | Missing title metadata in LRC |")
@@ -157,9 +171,11 @@ def main() -> None:
             print(f"| {key} | {label} | 0.0 | SKIPPED | Unknown duration |")
             continue
 
-        online_text = fetch_lrclib(ar or "", ti, duration)
+        if queried and args.pace > 0:
+            time.sleep(args.pace)
+        queried += 1
+        online_text, online_dur = fetch_lrclib(ar or "", ti, duration, return_meta=True)
         if not online_text:
-            is_asr = "ASR" in cached_text or "faster-whisper" in cached_text
             status = "ASR_DRAFT" if is_asr else "NO_ONLINE_SYNC"
             print(f"| {key} | {label} | {duration:.1f} | {status} | No synced lyrics on LRClib matching duration |")
             no_online_count += 1
@@ -167,47 +183,86 @@ def main() -> None:
 
         cached_lines = parse_lrc_lines(cached_text)
         online_lines = parse_lrc_lines(online_text)
-        if key in imported and start_off > 0:
-            for ln in online_lines:
-                ln["t"] = max(0.0, round(ln["t"] - start_off, 2))
-            online_lines = [ln for ln in online_lines if ln["t"] >= 0.0]
-
         if not cached_lines or not online_lines:
             print(f"| {key} | {label} | {duration:.1f} | SKIPPED | Failed to parse timestamps |")
             continue
 
-        compare_limit = min(3, len(cached_lines), len(online_lines))
-        diffs = [abs(cached_lines[i]["t"] - online_lines[i]["t"]) for i in range(compare_limit)]
-        mismatch = any(d > 1.0 for d in diffs)
+        first_t = float(online_lines[0]["t"])
+        album_timed = (
+            key in imported and start_off > 0.3 and online_dur > 0 and duration > 0
+            and first_t < start_off
+            and abs(online_dur - (duration - start_off)) + 0.3 < abs(online_dur - duration)
+        )
+        adj_lines = [dict(ln) for ln in online_lines]
+        if key in imported and start_off > 0 and not album_timed:
+            for ln in adj_lines:
+                ln["t"] = max(0.0, round(ln["t"] - start_off, 2))
+            adj_lines = [ln for ln in adj_lines if ln["t"] >= 0.0]
+        if not adj_lines:
+            print(f"| {key} | {label} | {duration:.1f} | SKIPPED | No lines left after trim offset |")
+            continue
+
+        t0_diff = abs(cached_lines[0]["t"] - adj_lines[0]["t"])
+        if not args.force and (
+            (len(cached_lines) >= 8 and len(adj_lines) < len(cached_lines) * 0.6)
+            or (not is_asr and len(cached_lines) >= 8 and len(adj_lines) < len(cached_lines) * 0.75 and t0_diff <= 1.5)
+        ):
+            stub_skip_count += 1
+            print(f"| {key} | {label} | {duration:.1f} | STUB_SKIP | "
+                  f"LRClib returned only {len(adj_lines)}L vs cached {len(cached_lines)}L |")
+            continue
+
+        nn_diffs = [min(abs(cl["t"] - ol["t"]) for ol in adj_lines) for cl in cached_lines[:5]]
+        max_diff = max(t0_diff, sorted(nn_diffs)[len(nn_diffs) // 2])
+        upgrade = is_asr and args.upgrade_asr and len(adj_lines) >= 4
+        album_fix = album_timed and "album-timed" not in header_text and max_diff > 0.6
+        mismatch = upgrade or album_fix or max_diff > 1.2
+
+        if is_asr and not args.upgrade_asr:
+            print(f"| {key} | {label} | {duration:.1f} | ASR_DRAFT | Online LRClib exists ({len(adj_lines)}L); pass --upgrade-asr |")
+            no_online_count += 1
+            continue
 
         if mismatch:
             mismatches += 1
-            max_diff = max(diffs)
+            off_p = ldir / f"{key}.offset"
+            off_note = f" [HAS_OFFSET={off_p.read_text(encoding='utf-8').strip()}]" if off_p.exists() else ""
+            reason = "ASR->LRClib upgrade" if upgrade else ("Album-timed shift" if album_fix else f"Timestamps differ (max diff: {max_diff:.2f}s)")
             details = (
-                f"Timestamps differ (max diff: {max_diff:.2f}s). "
-                f"Cached starts at {cached_lines[0]['t']:.2f}s, online at {online_lines[0]['t']:.2f}s."
+                f"{reason}. Cached {len(cached_lines)}L@{cached_lines[0]['t']:.2f}s, "
+                f"online {len(adj_lines)}L@{adj_lines[0]['t']:.2f}s.{off_note}"
             )
             if args.fix:
                 lyrics._backup_existing(p)
-                out_lines = [dict(ln) for ln in online_lines]
+                txt_p = p.with_suffix(".txt")
+                if txt_p.exists():
+                    lyrics._backup_existing(txt_p)
+                out_lines = [dict(ln) for ln in adj_lines]
                 if eff_transliterate:
                     for ln in out_lines:
                         ln["text"] = lyrics.transliterate_line(ln["text"])
-                by_tag = "dadtool (online synced LRC, trim-corrected)" if key in imported else "dadtool (LRClib, built-in)"
+                if key in imported:
+                    by_tag = ("dadtool (online synced LRC, album-timed)" if album_timed
+                              else "dadtool (online synced LRC, trim-corrected)")
+                else:
+                    by_tag = "dadtool (LRClib, built-in)"
                 new_content = lyrics._format_lrc(ti, ar or "", out_lines, by_tag)
                 write_no_bom(p, new_content)
+                if key in imported:
+                    write_no_bom(txt_p, "\n".join(ln["text"] for ln in out_lines) + "\n")
                 fixed_count += 1
-                status = "FIXED"
+                status = "UPGRADED" if upgrade else "FIXED"
             else:
-                status = "MISMATCH"
+                status = "UPGRADE_ASR" if upgrade else ("ALBUM_SHIFT" if album_fix else "MISMATCH")
             print(f"| {key} | {label} | {duration:.1f} | **{status}** | {details} |")
         else:
             ok_count += 1
-            print(f"| {key} | {label} | {duration:.1f} | OK | Timestamps align within {max(diffs):.2f}s |")
+            print(f"| {key} | {label} | {duration:.1f} | OK | Timestamps align within {max_diff:.2f}s |")
 
-    log(f"\nRevalidation complete: {ok_count} OK, {mismatches} mismatches, {no_online_count} no online matches.")
+    log(f"\nRevalidation complete: {ok_count} OK, {mismatches} mismatches/upgrades, "
+        f"{stub_skip_count} stub-skipped, {no_online_count} ASR/no-online.")
     if args.fix:
-        log(f"Fixed {fixed_count} mismatched files.")
+        log(f"Updated {fixed_count} file(s) (legacy .offset files left untouched).")
 
 
 if __name__ == "__main__":

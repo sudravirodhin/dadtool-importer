@@ -769,6 +769,11 @@ def cmd_lyrics(args) -> None:
     out = Path(args.out) if args.out else lyrics.cache_dir()
     if not lyrics.mod_installed(out):
         raise SystemExit(f"Marquee mod lyrics dir not found ({out}); install the mod or pass --out <dir>")
+    if args.cache_fmod:
+        res = lyrics.cache_fmod_audio(args.out, keys=args.keys, force=args.force)
+        print(f"FMOD MP3 cache: {res['cached']} extracted, {res['reused']} already cached, "
+              f"{res['skipped']} no FMOD stream, {res['failed']} failed -> {res['dir']}")
+        return
     if args.queue:
         if args.dry_run:
             res = lyrics.process_queue(
@@ -1060,6 +1065,8 @@ def main(argv=None) -> None:
                          "imported songs are produced at import, not here")
     ly.add_argument("--fmod", action="store_true",
                     help="with --queue, rip & ASR from local FMOD banks instead of online lookup")
+    ly.add_argument("--cache-fmod", action="store_true",
+                    help="extract and cache all built-in FMOD song streams as MP3s under cache/fmod_audio/")
     ly.add_argument("--keys", nargs="+",
                     help="with --queue, process only specific catalog key(s)")
     ly.add_argument("--remap", action="store_true",

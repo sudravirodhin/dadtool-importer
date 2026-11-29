@@ -115,7 +115,7 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 | `challenge generate "<song>"` | generate + write a Challenge (`--difficulty`, `--boss`/`--no-boss`, `--arena`) |
 | `challenge sync` | generate auto challenges for the whole library (`--purge`, `--dry-run`) |
 | `watch` | daemon: auto-import audio dropped into `audio/pending/` (`--once`, `--interval N`) |
-| `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--fmod`, `--keys`, `--limit N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
+| `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--fmod`, `--cache-fmod`, `--keys`, `--limit N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
 | `normalize` | LUFS-normalize every `Audio.ogg` to −14 (`--force`) |
 | `rename` | set Song Name/Artist from AcoustID for all songs (`--dry-run`) |
 | `relabel` | rewrite Song Names to `Artist - Title` so the in-game list sorts by artist (`--dry-run`) |
@@ -125,10 +125,15 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 
 ### Helper Scripts
 
-- **`scripts/revalidate_lyrics.py`**: Validates cached `.lrc` lyrics in the Marquee mod cache against duration-matched online sources to flag variant/timing mismatches.
+- **`scripts/revalidate_lyrics.py`**: Validates cached `.lrc` lyrics in the Marquee mod cache against duration-matched LRClib sources (`--imported-only`, `--upgrade-asr`, `--fix`).
   ```powershell
-  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py
-  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py --fix
+  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py --imported-only --upgrade-asr
+  .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py --imported-only --upgrade-asr --fix
+  ```
+- **`scripts/proof_lyrics_llm.py`**: Timestamp-locked ASR lyric proofing using a local/LAN Ollama LLM (dry-run by default; repairs phonetic mishears without shifting timestamps or `.offset` files).
+  ```powershell
+  .\.venv\Scripts\python.exe scripts/proof_lyrics_llm.py --builtins --imported --dry-run
+  .\.venv\Scripts\python.exe scripts/proof_lyrics_llm.py --apply --keys <key1> <key2>
   ```
 - **`scripts/refresh_cache.py`**: Regenerates `.cache/codebase_index.md` and enforces context budgets after code changes.
 
@@ -268,8 +273,8 @@ spectral intensity profile and tempo:
 
 Generates `.lrc` drafts and `.miss` markers directly into Marquee's `Scripts/data/lyrics/` folder:
 
-- **FMOD-First Built-In Pipeline (`--fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX_*.streams.bank` via `fsb5` + ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll`. Smart sample selection resolves multi-song archives (e.g., `PS_Kumbala_140` inside `MX_SendMeAnAngel_140.streams.bank`), prefers full-length tracks over intro loops, and automatically chooses isolated `_VOX` vocal stems on boss remixes before running offline ASR.
-- **Duration-Matched Online Fetch (Imported Songs):** Queries LRClib with a strict `8` second duration tolerance so radio edits, remixes, and transition mixes don't pull mistimed lyrics.
+- **FMOD-First Built-In Pipeline (`--fmod`, `--cache-fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX_*.streams.bank` via `fsb5` + ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll` and cache encoded MP3s persistently under gitignored `cache/fmod_audio/`. Smart sample selection resolves multi-song archives (e.g., `PS_Kumbala_140` inside `MX_SendMeAnAngel_140.streams.bank`), prefers full-length tracks over intro loops, and automatically chooses isolated `_VOX` vocal stems on boss remixes before running offline ASR.
+- **Duration-Matched Online Fetch (Imported Songs):** Preserves version tags (e.g., `(01.23)`) when querying LRClib within a strict `8` second duration tolerance, and detects post-trim album masters so `startSongOffset` is subtracted cleanly without double-shifting.
 - **Polite Offline Whisper ASR:** `scripts/lrcgen_worker.py` runs `faster-whisper` (`large-v3`, int8 CPU) with thread capping (`lyrics_threads`) and Windows `BELOW_NORMAL_PRIORITY_CLASS`, VAD off (to avoid dropping vocals over dense EDM), stock hallucination filtering (including contraction/punctuation normalization), dominant-script filtering, and optional word-level timings.
 - **Romaji &amp; ASCII Transliteration:** `--romaji` (or `"transliterate_lyrics": true`) converts Japanese Kana/Kanji to Hepburn Romaji (`pykakasi`) and other non-ASCII scripts to Latin ASCII (`anyascii`).
 - **Linear vs. Non-Linear Modes:** Linear songs (imported tracks and `PS_ED_*` Radio Edits) stay synced across pauses, seeks, and Challenge retries via Marquee's live `GetTimelinePosition()` polling. Story Mode (`MXE_*`) dynamic multi-section events loop and jump non-linearly, and tempo modifiers (`DoubleTime` / `HalfTime`) alter playback speed relative to un-stretched audio (Marquee offers `LYRICS_DISABLE_ON_CHALLENGES` in `Scripts/config.lua` if desired).
@@ -307,6 +312,7 @@ scripts/
   beat_this_worker.py    beat tracker — runs inside the isolated dad-beat conda env
   lrcgen_worker.py       lyrics ASR (faster-whisper) — runs inside lyrics_lab/.venv
   revalidate_lyrics.py   duration-matched check/fix tool for cached .lrc files
+  proof_lyrics_llm.py    timestamp-locked Ollama ASR lyric proofer (dry-run by default)
   refresh_cache.py       updates .cache/codebase_index.md and checks context budgets
 diagnose.py              library diagnostic / beat-fit audit utility
 FORMAT.md                reverse-engineered save format (source of truth for writes)
