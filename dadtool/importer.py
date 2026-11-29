@@ -209,7 +209,7 @@ def reimport(source_path, folder, *, do_backup: bool = True,
         result = analyzer.analyze(str(tmp_ogg))
         shutil.rmtree(dest)            # purge the old entry
         dest.mkdir(parents=True)
-        shutil.move(str(tmp_ogg), str(dest / "Audio.ogg"))
+        shutil.copyfile(str(tmp_ogg), str(dest / "Audio.ogg"))  # copy (don't move from 0o700 tempdir) so dest inherits Saved ACLs
 
     base_meta = {
         "version": old.get("version", 1),

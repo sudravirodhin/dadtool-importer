@@ -286,6 +286,8 @@ def cmd_watch(args) -> None:
     try:
         daemon.watch(interval=args.interval, do_initial_backup=not args.no_backup, once=args.once,
                      limit=getattr(args, "limit", 0) or 0)
+    except RuntimeError as e:
+        raise SystemExit(str(e))
     except KeyboardInterrupt:
         print("\nwatcher stopped.")
 

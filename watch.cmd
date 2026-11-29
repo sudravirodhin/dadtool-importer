@@ -1,4 +1,6 @@
 @echo off
+chcp 65001 >nul
+set PYTHONUTF8=1
 REM Start the auto-import watcher. Drop audio files into audio\pending\ and they
 REM get transcoded + analyzed + written automatically. Ctrl+C to stop.
 REM Double-click this file, or run "watch" from a CMD prompt in this folder.

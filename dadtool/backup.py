@@ -32,15 +32,26 @@ def backup_saved(reason: str = "", timestamp: str | None = None) -> Path:
         raise FileExistsError(f"Backup dest already exists: {dest}")
     paths.BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 
-    shutil.copytree(src, dest)
+    try:
+        shutil.copytree(src, dest)
+        sc, ss = _count_tree(src)
+        dc, ds = _count_tree(dest)
+        if (sc, ss) != (dc, ds):
+            raise RuntimeError(
+                f"Backup verification FAILED: src=({sc} files,{ss} B) "
+                f"dest=({dc} files,{ds} B)"
+            )
+    except shutil.Error as e:
+        shutil.rmtree(dest, ignore_errors=True)
+        errs = e.args[0] if e.args and isinstance(e.args[0], list) else []
+        sample = "; ".join(f"{s}: {err}" for s, _d, err in errs[:5]) or str(e)
+        extra = f" (+{len(errs) - 5} more)" if len(errs) > 5 else ""
+        hint = " (hint: check NTFS ACLs or whether the game is running)" if "permission denied" in sample.lower() else ""
+        raise RuntimeError(f"Backup copy failed ({len(errs) or 1} error(s)): {sample}{extra}{hint}") from e
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
 
-    sc, ss = _count_tree(src)
-    dc, ds = _count_tree(dest)
-    if (sc, ss) != (dc, ds):
-        raise RuntimeError(
-            f"Backup verification FAILED: src=({sc} files,{ss} B) "
-            f"dest=({dc} files,{ds} B)"
-        )
     (dest / "_backup_info.txt").write_text(
         f"source={src}\ncreated={ts}\nreason={reason}\nfiles={dc}\nbytes={ds}\n",
         encoding="utf-8",

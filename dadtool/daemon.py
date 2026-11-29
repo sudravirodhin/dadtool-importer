@@ -35,10 +35,14 @@ def _process_once(sizes: dict, state: dict, stable_only: bool, log, limit: int =
             sizes[f.name] = sz  # size still changing => still being copied; wait a poll
             continue
         sizes.pop(f.name, None)
-        try:
-            if not state["backed_up"]:
+        if not state["backed_up"]:
+            try:
                 log("backup: " + str(backup.backup_saved(reason="daemon first import")))
                 state["backed_up"] = True
+            except Exception as e:  # noqa: BLE001
+                log(f"BACKUP FAILED: {e} (pending files untouched; fix error and restart watcher)")
+                raise RuntimeError(f"backup failed: {e}") from e
+        try:
             # File the source into processed/ FIRST, then import from there, so the
             # originalAudioFilePath we record is the final location (not the now-gone
             # pending path - which made the game warn "original source no longer exists").
