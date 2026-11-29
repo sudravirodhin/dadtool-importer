@@ -30,7 +30,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import gamestate, meta, paths
+from . import fmod_timeline, gamestate, meta, paths
 from .lrc_common import (
     DURATION_TOLERANCE_S,
     LRCLIB_URL as LRCLIB,
@@ -419,6 +419,19 @@ def _unpack_fmod_bank(bank_path: Path, temp_dir: Path, file_prefix: str, sample_
         raise IndexError(f"Sample index {sample_index} out of range for {bank_path.name} ({len(fsb_file.samples)})")
 
     sample = fsb_file.samples[sample_index]
+    # python-fsb5 forgets ``* sample.channels`` when slicing PCM16 frames in rebuild_sample
+    if fsb_file.header.mode == fsb5.SoundFormat.PCM16:
+        import wave
+
+        out_path = temp_dir / f"{file_prefix}.wav"
+        nbytes = int(sample.samples) * int(sample.channels) * 2
+        with wave.open(str(out_path), "wb") as wf:
+            wf.setnchannels(int(sample.channels))
+            wf.setsampwidth(2)
+            wf.setframerate(int(sample.frequency))
+            wf.writeframes(sample.data[:nbytes])
+        return out_path
+
     audio_data = fsb_file.rebuild_sample(sample)
 
     ext = fsb_file.get_sample_extension()
@@ -523,8 +536,63 @@ def _cached_fmod_audio(key: str, bank_path: Path, sample_index: int, sample_name
     return mp3_path
 
 
+def _resolve_fmod_timeline(key: str, *, fmod_event: str | None = None) -> fmod_timeline.BankTimeline | None:
+    """Resolve active FMOD timeline and vocal slices for a built-in song key."""
+    bdir = _fmod_banks_dir()
+    if not bdir:
+        return None
+    stem = fmod_timeline.resolve_bank_stem(
+        key, bdir, fmod_event=fmod_event, samples_index=_mx_bank_index(bdir),
+    )
+    if not stem:
+        return None
+    return fmod_timeline.parse_bank_timeline(
+        stem, bdir, target_key=key, list_samples_fn=_list_fmod_samples,
+    )
+
+
+def _lookup_ost_cache(
+    ost_cache: dict,
+    streams_bank: Path,
+    sample_name: str,
+    sample_dur: float,
+    n_bank_samples: int,
+) -> tuple[str, dict | None]:
+    """Return ``(canonical_cache_key, cached_asr_or_None)``, validating duration match."""
+    canonical = f"{streams_bank}::{sample_name}"
+    candidates = [canonical]
+    if n_bank_samples == 1:
+        candidates.append(str(streams_bank))
+    suffix = f"::{sample_name}"
+    for existing in ost_cache:
+        if existing.endswith(suffix) and existing not in candidates:
+            candidates.append(existing)
+
+    tol = max(2.5, sample_dur * 0.02)
+    for ck in candidates:
+        data = ost_cache.get(ck)
+        if not isinstance(data, dict):
+            continue
+        dur = float(data.get("duration") or 0.0)
+        if sample_dur > 0 and dur > 0 and abs(dur - sample_dur) > tol:
+            continue
+        return canonical, data
+    return canonical, None
+
+
+def _unique_timeline_stems(timeline: fmod_timeline.BankTimeline) -> list[tuple[int, str, float]]:
+    """Deduplicate ``(sample_index, sample_name, sample_dur)`` across timeline slices."""
+    seen: set[int] = set()
+    stems: list[tuple[int, str, float]] = []
+    for sl in timeline.slices:
+        if sl.sample_index not in seen:
+            seen.add(sl.sample_index)
+            stems.append((sl.sample_index, sl.sample_name, sl.sample_dur))
+    return stems
+
+
 def cache_fmod_audio(out_dir=None, *, keys: list[str] | None = None, force: bool = False) -> dict:
-    """Extract and persistently cache all built-in FMOD song streams as MP3s under cache/fmod_audio/."""
+    """Extract and persistently cache all built-in FMOD vocal stems as MP3s under cache/fmod_audio/."""
     out = Path(out_dir) if out_dir else cache_dir()
     entries = [e for e in _read_queue(out) if not e.get("isImported")]
     wanted = {k.lower() for k in keys} if keys else None
@@ -536,30 +604,65 @@ def cache_fmod_audio(out_dir=None, *, keys: list[str] | None = None, force: bool
     rows = []
     for e in entries:
         key = str(e.get("key") or "")
-        src = _find_fmod_source(key)
-        if not src:
-            skipped += 1
-            rows.append((key, "SKIP", "no matching linear FMOD stream"))
-            continue
-        bank_path, sidx, sname, _sdur = src
-        try:
-            mp3_p, was_reused = _cached_fmod_audio_entry(
-                key, bank_path, sidx, sname, force=force, manifest=manifest, save=False,
-            )
-            if was_reused:
-                reused += 1
-                rows.append((key, "REUSED", mp3_p.name))
+        tl = _resolve_fmod_timeline(key, fmod_event=e.get("fmodEvent"))
+        stems = _unique_timeline_stems(tl) if tl and tl.slices else []
+        if not stems:
+            src = _find_fmod_source(key)
+            if src:
+                bank_path, sidx, sname, _sdur = src
+                stems = [(sidx, sname, _sdur)]
             else:
-                cached += 1
-                rows.append((key, "CACHED", mp3_p.name))
-        except Exception as ex:  # noqa: BLE001
-            failed += 1
-            rows.append((key, "FAIL", str(ex)))
+                bank_path = None
+        else:
+            bank_path = tl.streams_bank
+
+        if not stems or bank_path is None:
+            skipped += 1
+            rows.append((key, "SKIP", "no matching FMOD vocal stream"))
+            continue
+
+        multi = len(stems) > 1
+        for sidx, sname, _sdur in stems:
+            ck = f"{key}__s{sidx}" if multi else key
+            try:
+                mp3_p, was_reused = _cached_fmod_audio_entry(
+                    ck, bank_path, sidx, sname, force=force, manifest=manifest, save=False,
+                )
+                if was_reused:
+                    reused += 1
+                    rows.append((ck, "REUSED", mp3_p.name))
+                else:
+                    cached += 1
+                    rows.append((ck, "CACHED", mp3_p.name))
+            except Exception as ex:  # noqa: BLE001
+                failed += 1
+                rows.append((ck, "FAIL", str(ex)))
     _save_fmod_manifest(manifest)
     return {
         "cached": cached, "reused": reused, "skipped": skipped,
         "failed": failed, "dir": str(FMOD_AUDIO_CACHE_DIR), "rows": rows,
     }
+
+
+def _dry_run_queue_label(e: dict, st_dirs: list, st_index: dict, *, fmod_only: bool) -> str:
+    key = str(e.get("key") or "")
+    tl = _resolve_fmod_timeline(key, fmod_event=e.get("fmodEvent"))
+    if tl and tl.slices:
+        stems = _unique_timeline_stems(tl)
+        if len(tl.slices) == 1:
+            sl = tl.slices[0]
+            net = sl.tl_start - sl.trim_in
+            off = f" offset={net:+.2f}s" if abs(net) > 0.02 else ""
+            return f"FMOD:{tl.bank_stem}.bank[{sl.sample_index}:{sl.sample_name} {sl.sample_dur:.1f}s{off}]"
+        return f"FMOD:{tl.bank_stem}.bank[{len(tl.slices)} slices, {len(stems)} stems, {tl.total_len:.1f}s]"
+    fmod_src = _find_fmod_source(key)
+    if fmod_src:
+        bp, sidx, sname, sdur = fmod_src
+        return f"FMOD:{bp.name}[{sidx}:{sname} {sdur:.1f}s]"
+    if not fmod_only:
+        audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs, index=st_index)
+        return f"OST:{audio.name}" if audio else "online-or-miss"
+    return "FMOD:missing"
 
 
 def process_queue(out_dir=None, *, include_imported: bool = False, force: bool = False,
@@ -591,19 +694,10 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
         return f"{(e.get('artist') or '?')} - {e.get('title') or e.get('songName') or '?'}"
 
     if dry_run:
-        rows = []
-        for e in todo:
-            key = str(e.get("key"))
-            fmod_src = _find_fmod_source(key)
-            if fmod_src:
-                bp, sidx, sname, sdur = fmod_src
-                label = f"FMOD:{bp.name}[{sidx}:{sname} {sdur:.1f}s]"
-            elif not fmod_only:
-                audio = _find_soundtrack(e.get("title") or e.get("songName") or "", st_dirs, index=st_index)
-                label = f"OST:{audio.name}" if audio else "online-or-miss"
-            else:
-                label = "FMOD:missing"
-            rows.append((key, _label(e), label))
+        rows = [
+            (str(e.get("key")), _label(e), _dry_run_queue_label(e, st_dirs, st_index, fmod_only=fmod_only))
+            for e in todo
+        ]
         return {"requests": len(entries), "todo": len(todo), "ok": 0, "miss": 0, "songs": rows}
     gamestate.refuse_if_running(allow=allow_running)
 
@@ -624,8 +718,9 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
             songs.append((key, _label(e), "SKIP"))
             continue
         lrc_p, miss_p = out / f"{key}.lrc", out / f"{key}.miss"
-        fmod_src = _find_fmod_source(key)
-        if not fmod_only and fmod_src is None:
+        timeline = _resolve_fmod_timeline(key, fmod_event=e.get("fmodEvent"))
+        fmod_src = _find_fmod_source(key) if timeline is None else None
+        if not fmod_only and timeline is None and fmod_src is None:
             synced = _fetch_synced_text(artist, title, dur)
             if synced:
                 text = synced.lstrip("\ufeff")
@@ -644,7 +739,89 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                 songs.append((key, _label(e), "OK"))
                 continue
 
-        # Rip/ASR exact built-in FMOD stream, or fall back to configured OST file
+        # Timeline-aware multi-stem FMOD path
+        if timeline and timeline.slices:
+            bank_path = timeline.streams_bank
+            n_bank_samples = len(_list_fmod_samples(bank_path))
+            stems = _unique_timeline_stems(timeline)
+            multi = len(stems) > 1
+            lines_by_sample: dict[int, list[dict]] = {}
+            words_by_sample: dict[int, list[dict]] = {}
+            any_full_instrumental = False
+
+            for sidx, sname, sdur in stems:
+                ck, data = _lookup_ost_cache(ost_cache, bank_path, sname, sdur, n_bank_samples)
+                if data is None:
+                    mp3_key = f"{key}__s{sidx}" if multi else key
+                    try:
+                        audio = _cached_fmod_audio(mp3_key, bank_path, sidx, sname)
+                    except Exception as ex:  # noqa: BLE001
+                        print(f"Warning: Failed to extract FMOD stem {sidx} for {key}: {ex}",
+                              file=sys.stderr, flush=True)
+                        continue
+                    print(f"[{idx}/{len(todo)}] ASR {key} [{sidx}:{sname}, {sdur:.1f}s]",
+                          file=sys.stderr, flush=True)
+                    t0 = time.monotonic()
+                    try:
+                        data = _run_worker(audio, title, artist, "off", model, asr_only=True)
+                        print(f"[{idx}/{len(todo)}] done {key}[{sidx}] in {time.monotonic() - t0:.1f}s",
+                              file=sys.stderr, flush=True)
+                    except Exception as ex:  # noqa: BLE001
+                        print(f"Warning: ASR failed for {key}[{sidx}]: {ex}",
+                              file=sys.stderr, flush=True)
+                        data = None
+                    if data:
+                        ost_cache[ck] = data
+                        _save_ost_cache(ost_cache)
+
+                if data and data.get("lines"):
+                    # Keep 1-3 line clips on multi-slice banks; reject full-song instrumentals cleanly
+                    if not (data.get("instrumental") and (not multi or sdur >= 60.0)):
+                        lines_by_sample[sidx] = data["lines"]
+                        words_by_sample[sidx] = data.get("words") or []
+                elif data and data.get("instrumental") and not multi:
+                    any_full_instrumental = True
+
+            out_lines = (
+                [] if any_full_instrumental
+                else fmod_timeline.project_lines_to_timeline(
+                    timeline.slices,
+                    lines_by_sample,
+                    words_by_sample=words_by_sample,
+                    emit_clear_markers=len(timeline.slices) > 1,
+                )
+            )
+            if out_lines:
+                if eff_transliterate:
+                    for ln in out_lines:
+                        if ln["text"]:
+                            ln["text"] = transliterate_line(ln["text"])
+                out_transcript = "\n".join(ln["text"] for ln in out_lines if ln["text"])
+                by_lbl = (
+                    "dadtool ASR (built-in FMOD timeline) - DRAFT"
+                    if timeline.is_spliced else "dadtool ASR (built-in FMOD) - DRAFT"
+                )
+                _backup_existing(lrc_p)
+                _write_no_bom(lrc_p, _format_lrc(title, artist, out_lines, by_lbl))
+                _write_no_bom(out / f"{key}.txt", out_transcript + "\n")
+                if miss_p.exists():
+                    _backup_existing(miss_p)
+                    miss_p.unlink()
+                ok += 1
+                songs.append((key, _label(e), "TL" if timeline.is_spliced else "ASR"))
+                continue
+
+            if lrc_p.exists():
+                _backup_existing(lrc_p)
+                lrc_p.unlink()
+            if miss_p.exists():
+                _backup_existing(miss_p)
+            _write_no_bom(miss_p, "no online lyrics; not in soundtrack/FMOD (or instrumental)\n")
+            miss += 1
+            songs.append((key, _label(e), "MISS"))
+            continue
+
+        # Fallback: linear single-sample FMOD bank or configured OST file
         audio = None
         is_temp_audio = False
         bank_path = None
@@ -655,11 +832,11 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
             bank_path, sample_idx, sample_name, _sample_dur = fmod_src
             sample_label = sample_name
             dur_label = f"{_sample_dur:.1f}s"
-            ck = f"{bank_path}::{sample_name}"
-            if ck in ost_cache:
-                audio = bank_path
-            elif len(_list_fmod_samples(bank_path)) == 1 and str(bank_path) in ost_cache:
-                ck = str(bank_path)
+            n_bank_samples = len(_list_fmod_samples(bank_path))
+            ck, cached_data = _lookup_ost_cache(
+                ost_cache, bank_path, sample_name, _sample_dur, n_bank_samples,
+            )
+            if cached_data is not None:
                 audio = bank_path
             else:
                 try:

@@ -43,8 +43,9 @@ This tool works hand-in-hand with **[Marquee (`dadtool-marquee-hud`)](https://gi
   downbeats, per-section tempo changes, and automatic half-time-shift correction.
 - **Produces synced `.lrc` lyrics** for [Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud):
   duration-matched online LRClib lookup or local `faster-whisper` ASR with Romaji/ASCII
-  transliteration for imported songs, plus **FMOD-first multi-sample audio extraction**
-  (`.streams.bank`) and Whisper ASR for built-in songs.
+  transliteration for imported songs, plus **FMOD-first timeline & splice extraction**
+  (`.bank` + `.streams.bank`, including stereo `PCM16` stems, `WAIT`/`TLNB` trim-in offsets,
+  and spliced Story / Boss Remix timelines) for built-in songs.
 - **Generates custom challenges** procedurally from audio spectral profiles and intensity curves.
 - **Auto-builds playlists (`.bjpl`)** grouped by embedded album tags.
 - **Names songs automatically** via AcoustID audio fingerprinting (MusicBrainz majority vote),
@@ -273,11 +274,11 @@ spectral intensity profile and tempo:
 
 Generates `.lrc` drafts and `.miss` markers directly into Marquee's `Scripts/data/lyrics/` folder:
 
-- **FMOD-First Built-In Pipeline (`--fmod`, `--cache-fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX_*.streams.bank` via `fsb5` + ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll` and cache encoded MP3s persistently under gitignored `cache/fmod_audio/`. Smart sample selection resolves multi-song archives (e.g., `PS_Kumbala_140` inside `MX_SendMeAnAngel_140.streams.bank`), prefers full-length tracks over intro loops, and automatically chooses isolated `_VOX` vocal stems on boss remixes before running offline ASR.
+- **FMOD-First Built-In Pipeline (`--fmod`, `--cache-fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX*.streams.bank` via `fsb5` (plus direct WAV writing for stereo `PCM16` banks and ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll`) and cache encoded MP3s persistently under gitignored `cache/fmod_audio/`. `dadtool/fmod_timeline.py` parses each companion `.bank`'s RIFF chunks (`WAIT`/`INST` + `TLNB` + static `-80 dB` `GBUS` mutes) so built-in `PS_ED_*` trim-in offsets (`La Pantera`, `Echolokators`), spliced Boss Remixes, and 413–542 s Story Mode (`MXE_*`) timelines project accurately onto `GetTimelinePosition()`, with blank clear markers inserted before instrumental gaps.
 - **Duration-Matched Online Fetch (Imported Songs):** Preserves version tags (e.g., `(01.23)`) when querying LRClib within a strict `8` second duration tolerance, and detects post-trim album masters so `startSongOffset` is subtracted cleanly without double-shifting.
 - **Polite Offline Whisper ASR:** `scripts/lrcgen_worker.py` runs `faster-whisper` (`large-v3`, int8 CPU) with thread capping (`lyrics_threads`) and Windows `BELOW_NORMAL_PRIORITY_CLASS`, VAD off (to avoid dropping vocals over dense EDM), stock hallucination filtering (including contraction/punctuation normalization), dominant-script filtering, and optional word-level timings.
 - **Romaji &amp; ASCII Transliteration:** `--romaji` (or `"transliterate_lyrics": true`) converts Japanese Kana/Kanji to Hepburn Romaji (`pykakasi`) and other non-ASCII scripts to Latin ASCII (`anyascii`).
-- **Linear vs. Non-Linear Modes:** Linear songs (imported tracks and `PS_ED_*` Radio Edits) stay synced across pauses, seeks, and Challenge retries via Marquee's live `GetTimelinePosition()` polling. Story Mode (`MXE_*`) dynamic multi-section events loop and jump non-linearly, and tempo modifiers (`DoubleTime` / `HalfTime`) alter playback speed relative to un-stretched audio (Marquee offers `LYRICS_DISABLE_ON_CHALLENGES` in `Scripts/config.lua` if desired).
+- **Live Playhead Sync:** Both linear tracks (imported songs and `PS_ED_*` Radio Edits) and spliced multi-clip built-in timelines (Boss Remixes and `MXE_*` Story Mode events) track `GetTimelinePosition()` cleanly across pauses, seeks, and loops. Tempo modifiers (`DoubleTime` / `HalfTime`) still scale gameplay playback relative to un-stretched audio (Marquee offers `LYRICS_DISABLE_ON_CHALLENGES` in `Scripts/config.lua` if desired).
 
 </details>
 
@@ -306,6 +307,7 @@ dadtool/                 the package
   playlist.py            .bjpl playlist codec + album auto-grouping
   challenge.py           procedural Challenge generator (spectral -> waves/bosses/mods/arena)
   lyrics.py              FMOD/online/ASR synced-lyrics (.lrc) producer for Marquee
+  fmod_timeline.py       FMOD .bank timeline, trim-in, and vocal-slice parser
   lrc_common.py          shared LRClib + LRC/BOM utilities for CLI and worker venvs
   meta / snapshot / backup / overrides / sources / gamestate
 scripts/
