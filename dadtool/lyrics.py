@@ -853,11 +853,19 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
         return {"key": key, "instrumental": True, "out": str(miss_p), "title": title}
 
     src = data.get("source", "asr")
-    # Timing by source: ASR runs on the trimmed shipped audio (already 0-based -> no shift);
-    # online synced lyrics are timed to the ORIGINAL release (-> subtract the trim). 'auto'
-    # picks per source; an explicit timing= overrides it.
-    eff_timing = (("subtract-start-offset" if src == "online" else "file")
-                  if timing == "auto" else timing)
+    online_dur = float(data.get("online_duration") or 0.0)
+    audio_dur = float(data.get("duration") or 0.0)
+    # Timing by source: ASR runs on trimmed shipped audio (0-based -> file); online synced
+    # LRCs are timed to the original release (-> subtract start_off), UNLESS the matched
+    # LRClib track's duration already matches the post-trim length (album-timed master).
+    album_timed = (
+        src == "online" and start_off > 0.3 and online_dur > 0 and audio_dur > 0
+        and abs(online_dur - (audio_dur - start_off)) + 0.3 < abs(online_dur - audio_dur)
+    )
+    if timing == "auto":
+        eff_timing = "file" if (src != "online" or album_timed) else "subtract-start-offset"
+    else:
+        eff_timing = timing
     lines = data["lines"]
     words = data.get("words") or []
     if eff_transliterate:
@@ -876,7 +884,11 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
             w["start"] = max(0.0, round(w["start"] - start_off, 3))
             w["end"] = max(0.0, round(w["end"] - start_off, 3))
 
-    by = "dadtool (online synced LRC, trim-corrected)" if src == "online" else BY_TAG
+    if src == "online":
+        by = ("dadtool (online synced LRC, album-timed)" if eff_timing == "file"
+              else "dadtool (online synced LRC, trim-corrected)")
+    else:
+        by = BY_TAG
     _backup_existing(lrc_p)
     _write_no_bom(lrc_p, _format_lrc(title, artist, lines, by))
     _write_no_bom(txt_p, (data.get("transcript") or "") + "\n")

@@ -28,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from dadtool.lrc_common import clean_title, fetch_lrclib as _shared_fetch_lrclib, parse_lrc_lines
+from dadtool.lrc_common import _strip_title_tail, clean_title, fetch_lrclib as _shared_fetch_lrclib, parse_lrc_lines
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -136,18 +136,19 @@ def fetch_reference(artist, title):
 
 def fetch_synced(artist, title, duration=0):
     """Try to get a SYNCED (timestamped) LRC online. Matches closest duration on LRClib first,
-    falling back to syncedlyrics query. Returns (lines, ok)."""
-    res = _shared_fetch_lrclib(artist, title, duration, timeout=15, log_fn=log)
+    falling back to syncedlyrics query. Returns (lines, ok, online_duration)."""
+    res, online_dur = _shared_fetch_lrclib(artist, title, duration, timeout=15, log_fn=log, return_meta=True)
 
     if not res:
         try:
             import syncedlyrics
         except Exception as e:  # not installed
             log(f"[synced] syncedlyrics unavailable: {e}")
-            return [], False
-        term = f"{clean_title(title)} {artist}".strip()
+            return [], False, 0.0
+        search_title = _strip_title_tail(title) or clean_title(title)
+        term = f"{search_title} {artist}".strip()
         if not term:
-            return [], False
+            return [], False, 0.0
         log(f"[synced] syncedlyrics search: {term!r}")
         for kw in ({"synced_only": True}, {}):
             try:
@@ -162,10 +163,10 @@ def fetch_synced(artist, title, duration=0):
 
     if not res:
         log("[synced] no synced lyrics found")
-        return [], False
+        return [], False, 0.0
     lines = parse_lrc_lines(res)
     log(f"[synced] {len(lines)} synced lines")
-    return lines, len(lines) >= 4
+    return lines, len(lines) >= 4, online_dur
 
 
 def reconcile(lines, ref_lines):
@@ -218,10 +219,11 @@ def main():
     # dadtool trim-corrects the timing. Falls through to ASR when nothing usable is found.
     if a.reference != "off" and not a.asr_only:
         with contextlib.redirect_stdout(sys.stderr):
-            synced_lines, synced_ok = fetch_synced(a.artist, a.title, dur)
+            synced_lines, synced_ok, synced_dur = fetch_synced(a.artist, a.title, dur)
         if synced_ok:
             result = {
-                "language": None, "language_prob": 0.0, "duration": round(dur, 2), "instrumental": False,
+                "language": None, "language_prob": 0.0, "duration": round(dur, 2),
+                "online_duration": round(float(synced_dur or 0.0), 2), "instrumental": False,
                 "lines": synced_lines, "words": [],
                 "transcript": "\n".join(l["text"] for l in synced_lines),
                 "reconciled": True, "corrected": 0, "kept": len(synced_lines),
