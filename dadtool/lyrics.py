@@ -37,6 +37,7 @@ from .lrc_common import (
     fetch_lrclib,
     format_ts as _ts,
     read_lrc_tags as _read_lrc_tags,
+    split_long_lines,
     write_no_bom as _write_no_bom,
 )
 
@@ -777,8 +778,9 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
                 if data and data.get("lines"):
                     # Keep 1-3 line clips on multi-slice banks; reject full-song instrumentals cleanly
                     if not (data.get("instrumental") and (not multi or sdur >= 60.0)):
-                        lines_by_sample[sidx] = data["lines"]
-                        words_by_sample[sidx] = data.get("words") or []
+                        raw_words = data.get("words") or []
+                        lines_by_sample[sidx] = split_long_lines(data["lines"], raw_words)
+                        words_by_sample[sidx] = raw_words
                 elif data and data.get("instrumental") and not multi:
                     any_full_instrumental = True
 
@@ -884,8 +886,8 @@ def process_queue(out_dir=None, *, include_imported: bool = False, force: bool =
 
             if data and not data.get("instrumental") and data.get("lines"):
                 source_lbl = "built-in FMOD" if bank_path else "built-in OST"
-                out_lines = [dict(l) for l in data["lines"]]
-                out_transcript = data.get("transcript") or ""
+                out_lines = split_long_lines(data["lines"], data.get("words"))
+                out_transcript = "\n".join(l["text"] for l in out_lines if l["text"]) or (data.get("transcript") or "")
                 if eff_transliterate:
                     for l in out_lines:
                         l["text"] = transliterate_line(l["text"])

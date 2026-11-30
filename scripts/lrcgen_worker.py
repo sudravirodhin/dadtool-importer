@@ -28,7 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from dadtool.lrc_common import _strip_title_tail, clean_title, fetch_lrclib as _shared_fetch_lrclib, parse_lrc_lines
+from dadtool.lrc_common import (
+    _strip_title_tail,
+    clean_title,
+    fetch_lrclib as _shared_fetch_lrclib,
+    parse_lrc_lines,
+    split_long_lines,
+)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -393,6 +399,8 @@ def main():
             before = len(lines)
             lines = [l for l in lines if (_line_script(l["text"]) or dom) in keep_scripts]
             dropped += before - len(lines)
+
+        lines = split_long_lines(lines, words)
 
         instrumental = len(lines) < a.min_lines
         corrected, reconciled = 0, False
