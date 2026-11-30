@@ -1050,38 +1050,148 @@ def _get_kakasi():
     return _KAKASI
 
 
+_KO_LEAD = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"]
+_KO_VOWEL = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"]
+_KO_TAIL = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"]
+_KO_LIAISON = {
+    1: ("", "g"), 2: ("", "kk"), 3: ("k", "s"), 4: ("", "n"), 5: ("n", "j"),
+    6: ("n", ""), 7: ("", "d"), 8: ("", "r"), 9: ("l", "g"), 10: ("l", "m"),
+    11: ("l", "b"), 12: ("l", "s"), 13: ("l", "t"), 14: ("l", "p"), 15: ("l", ""),
+    16: ("", "m"), 17: ("", "b"), 18: ("p", "s"), 19: ("", "s"), 20: ("", "ss"),
+    21: ("ng", ""), 22: ("", "j"), 23: ("", "ch"), 24: ("", "k"), 25: ("", "t"),
+    26: ("", "p"), 27: ("", ""),
+}
+_KO_K_TAILS = {1, 2, 3, 9, 24}
+_KO_T_TAILS = {7, 19, 20, 22, 23, 25, 27}
+_KO_P_TAILS = {14, 17, 18, 26}
+_KO_L_TAILS = {8, 11, 12, 13, 15}
+_KO_NASAL_LEADS = {2, 6}
+_KO_ASPIRATE_MAP = {0: "k", 3: "t", 7: "p", 12: "ch"}
+_KO_TAIL_ASPIRATE_H = {1: "k", 2: "k", 7: "t", 17: "p", 22: "ch"}
+_KO_PALATAL_VOWELS = {2, 3, 6, 7, 12, 17, 20}
+_SCRIPT_RUN_RE = re.compile(r"([\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]+|[\uac00-\ud7a3]+)")
+
+
 def is_japanese(text: str) -> bool:
     # Check for Hiragana, Katakana, or CJK Unified Ideographs (Kanji)
     return any(re.search(r'[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]', char) for char in text)
 
 
+def romanize_korean(word: str) -> str:
+    """Phonetic Korean Revised Romanization with liaison, aspiration, and assimilation."""
+    if not word:
+        return ""
+    syls = []
+    for ch in word:
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7A3:
+            c = code - 0xAC00
+            syls.append((c // 588, (c % 588) // 28, c % 28))
+        else:
+            syls.append(ch)
+    if any(not isinstance(s, tuple) for s in syls):
+        out_parts: list[str] = []
+        buf: list[str] = []
+        for ch in word:
+            if 0xAC00 <= ord(ch) <= 0xD7A3:
+                buf.append(ch)
+            else:
+                if buf:
+                    out_parts.append(romanize_korean("".join(buf)))
+                    buf.clear()
+                out_parts.append(ch)
+        if buf:
+            out_parts.append(romanize_korean("".join(buf)))
+        return "".join(out_parts)
+
+    n = len(syls)
+    leads = [_KO_LEAD[s[0]] for s in syls]
+    vowels = [_KO_VOWEL[s[1]] for s in syls]
+    tails = [_KO_TAIL[s[2]] for s in syls]
+
+    for i in range(n - 1):
+        t = syls[i][2]
+        if t == 0:
+            continue
+        nl = syls[i + 1][0]
+        nv = syls[i + 1][1]
+        if nl == 11:  # silent ㅇ onset -> liaison / palatalization
+            if t == 7 and nv in _KO_PALATAL_VOWELS:
+                tails[i], leads[i + 1] = "", "j"
+            elif t == 25 and nv in _KO_PALATAL_VOWELS:
+                tails[i], leads[i + 1] = "", "ch"
+            else:
+                tails[i], leads[i + 1] = _KO_LIAISON[t]
+        elif t in (6, 15, 27) and nl in _KO_ASPIRATE_MAP:  # ㅎ coda + ㄱ/ㄷ/ㅂ/ㅈ
+            tails[i] = "n" if t == 6 else ("l" if t == 15 else "")
+            leads[i + 1] = _KO_ASPIRATE_MAP[nl]
+        elif nl == 18 and t in _KO_TAIL_ASPIRATE_H:  # ㄱ/ㄷ/ㅂ/ㅈ coda + ㅎ onset
+            tails[i] = ""
+            leads[i + 1] = _KO_TAIL_ASPIRATE_H[t]
+        elif nl in _KO_NASAL_LEADS:
+            if t in _KO_K_TAILS:
+                tails[i] = "ng"
+            elif t in _KO_T_TAILS:
+                tails[i] = "n"
+            elif t in _KO_P_TAILS:
+                tails[i] = "m"
+            elif t in _KO_L_TAILS and nl == 2:
+                tails[i], leads[i + 1] = "l", "l"
+        elif nl == 5:  # ㄹ onset assimilation
+            if t in (4, 5, 6) or t in _KO_L_TAILS:
+                tails[i], leads[i + 1] = "l", "l"
+            elif t in _KO_K_TAILS:
+                tails[i], leads[i + 1] = "ng", "n"
+            elif t in _KO_P_TAILS:
+                tails[i], leads[i + 1] = "m", "n"
+            elif t in (16, 21):
+                leads[i + 1] = "n"
+
+    out: list[str] = []
+    for i in range(n):
+        part = leads[i] + vowels[i] + tails[i]
+        if i > 0:
+            if tails[i - 1].endswith("n") and leads[i].startswith("g"):
+                out.append("-")
+            elif not tails[i - 1] and not leads[i]:
+                out.append("-")
+        out.append(part)
+    return "".join(out)
+
+
 def transliterate_line(line: str) -> str:
-    """Convert Japanese Kanji/Kana to Romaji and other non-ASCII languages to Latin ASCII."""
+    """Convert Japanese to Romaji, Korean to Revised Romanization, and other scripts to ASCII."""
     import anyascii
 
-    k = _get_kakasi()
-    tokens = k.convert(line)
-    result_parts = []
-    current_non_ja = ""
-
-    for item in tokens:
-        orig = item['orig']
-        hepburn = item['hepburn']
-
-        if is_japanese(orig):
-            if current_non_ja:
-                result_parts.append(anyascii.anyascii(current_non_ja))
-                current_non_ja = ""
-            result_parts.append(hepburn)
+    parts: list[str] = []
+    k = None
+    prev_kind: str | None = None
+    for tok in _SCRIPT_RUN_RE.split(line):
+        if not tok:
+            continue
+        ch0 = tok[0]
+        if "\uac00" <= ch0 <= "\ud7a3":
+            rom = romanize_korean(tok)
+            if parts and parts[-1] and parts[-1][-1].isascii() and parts[-1][-1].isalnum():
+                parts.append(" ")
+            parts.append(rom)
+            prev_kind = "ko"
+        elif is_japanese(ch0):
+            if k is None:
+                k = _get_kakasi()
+            ja = " ".join(item["hepburn"] for item in k.convert(tok) if item.get("hepburn") and item["hepburn"].strip())
+            if parts and parts[-1] and not parts[-1][-1].isspace():
+                parts.append(" ")
+            parts.append(ja)
+            prev_kind = "ja"
         else:
-            current_non_ja += orig
+            asc = anyascii.anyascii(tok)
+            if asc and prev_kind in ("ko", "ja") and asc[0].isascii() and asc[0].isalnum():
+                parts.append(" ")
+            parts.append(asc)
+            prev_kind = "other"
 
-    if current_non_ja:
-        result_parts.append(anyascii.anyascii(current_non_ja))
-
-    raw_joined = " ".join(result_parts)
-    cleaned = re.sub(r' +', ' ', raw_joined)
-    return cleaned
+    return re.sub(r" +", " ", "".join(parts))
 
 
 def transliterate_lrc(text: str) -> str:

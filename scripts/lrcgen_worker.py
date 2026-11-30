@@ -321,10 +321,17 @@ def main():
 
     with contextlib.redirect_stdout(sys.stderr):  # keep C++/model chatter off real stdout
         from collections import Counter
+        import math
         import os
 
+        import numpy as np
         from faster_whisper import WhisperModel
         threads = a.threads or (os.cpu_count() or 8)
+        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        if 0.01 <= peak < 0.85:
+            gain = 0.95 / peak
+            audio = (audio * gain).astype(np.float32, copy=False)
+            log(f"[audio] peak-normalized {peak:.3f} -> 0.95 (+{20.0 * math.log10(gain):.1f} dB)")
         islands, deep_silence_sec = _detect_active_islands(audio, sr=16000)
         use_chunks = (a.stem_chunk == "on") or (a.stem_chunk == "auto" and deep_silence_sec >= 8.0 and dur >= 20.0)
         log(f"[audio] {dur:.1f}s decoded; loading {a.model} (int8/cpu, {threads} threads)")
