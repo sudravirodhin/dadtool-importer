@@ -55,6 +55,12 @@ STOCK = {
     "amara org", "amaraorg", "transcription by",
     "copyright", "all rights reserved",
 }
+_NON_ASCII_STOCK = {
+    "ご視聴ありがとうございました",
+    "ご視聴ありがとうございます",
+    "チャンネル登録よろしくお願いします",
+    "시청해주셔서 감사합니다",
+}
 
 
 def normalize(t):
@@ -62,6 +68,9 @@ def normalize(t):
 
 
 def is_hallucination(text):
+    raw_clean = re.sub(r"[\s.!?,。、「」♪♫]+", "", text.strip())
+    if raw_clean in _NON_ASCII_STOCK:
+        return True
     n = normalize(text)
     if not n:
         # If original text had letters/digits but normalize wiped them out, it's a non-ASCII script
@@ -106,6 +115,76 @@ def _line_script(text: str):
             s = _char_script(ch)
             counts[s] = counts.get(s, 0) + 1
     return max(counts, key=counts.get) if counts else None
+
+
+def _detect_active_islands(
+    audio,
+    sr: int = 16000,
+    *,
+    frame_sec: float = 0.25,
+    active_db: float = -45.0,
+    deep_silence_db: float = -55.0,
+    merge_gap_sec: float = 3.0,
+    pad_sec: float = 0.5,
+    min_dur_sec: float = 0.6,
+) -> tuple[list[tuple[float, float]], float]:
+    """Find active vocal islands on mostly-silent isolated stems to avoid 30s silence hallucinations."""
+    import math
+    import numpy as np
+
+    dur = len(audio) / float(sr)
+    if dur <= 0.0:
+        return [], 0.0
+    frame_len = max(1, int(round(sr * frame_sec)))
+    n_full = len(audio) // frame_len
+    dbs: list[float] = []
+    if n_full > 0:
+        blocks = audio[: n_full * frame_len].reshape(n_full, frame_len)
+        rms = np.sqrt(np.mean(blocks.astype(np.float64) ** 2, axis=1))
+        dbs.extend(20.0 * math.log10(max(float(r), 1e-10)) for r in rms)
+    rem = audio[n_full * frame_len :]
+    if len(rem) > 0:
+        r = float(np.sqrt(np.mean(rem.astype(np.float64) ** 2)))
+        dbs.append(20.0 * math.log10(max(r, 1e-10)))
+
+    deep_silence_sec = sum(
+        (frame_sec if i < n_full else len(rem) / float(sr))
+        for i, db in enumerate(dbs)
+        if db < deep_silence_db
+    )
+
+    raw: list[list[float]] = []
+    for i, db in enumerate(dbs):
+        if db > active_db:
+            t0 = i * frame_sec
+            t1 = min(dur, (i + 1) * frame_sec)
+            if raw and (t0 - raw[-1][1]) <= 1e-6:
+                raw[-1][1] = t1
+            else:
+                raw.append([t0, t1])
+
+    if not raw:
+        return [], round(deep_silence_sec, 2)
+
+    merged: list[list[float]] = [raw[0]]
+    for t0, t1 in raw[1:]:
+        if t0 - merged[-1][1] <= merge_gap_sec:
+            merged[-1][1] = t1
+        else:
+            merged.append([t0, t1])
+
+    padded: list[list[float]] = []
+    for t0, t1 in merged:
+        if (t1 - t0) < min_dur_sec:
+            continue
+        p0 = max(0.0, round(t0 - pad_sec, 3))
+        p1 = min(dur, round(t1 + pad_sec, 3))
+        if padded and p0 <= padded[-1][1] + 0.25:
+            padded[-1][1] = max(padded[-1][1], p1)
+        else:
+            padded.append([p0, p1])
+
+    return [(a, b) for a, b in padded], round(deep_silence_sec, 2)
 
 
 def fetch_reference(artist, title):
@@ -207,6 +286,8 @@ def main():
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--min-lines", type=int, default=4)  # fewer real lines -> instrumental
     ap.add_argument("--asr-only", action="store_true", help="skip online-synced shortcut and run Whisper ASR on the audio")
+    ap.add_argument("--stem-chunk", choices=("auto", "on", "off"), default="auto",
+                    help="chunk active audio islands on mostly-silent isolated vocal stems")
     a = ap.parse_args()
 
     with contextlib.redirect_stdout(sys.stderr):
@@ -233,43 +314,84 @@ def main():
             return
 
     with contextlib.redirect_stdout(sys.stderr):  # keep C++/model chatter off real stdout
+        from collections import Counter
         import os
 
         from faster_whisper import WhisperModel
         threads = a.threads or (os.cpu_count() or 8)
+        islands, deep_silence_sec = _detect_active_islands(audio, sr=16000)
+        use_chunks = (a.stem_chunk == "on") or (a.stem_chunk == "auto" and deep_silence_sec >= 8.0 and dur >= 20.0)
         log(f"[audio] {dur:.1f}s decoded; loading {a.model} (int8/cpu, {threads} threads)")
         model = WhisperModel(a.model, device="cpu", compute_type="int8",
                              download_root=a.models_dir, cpu_threads=threads)
-        segments, info = model.transcribe(
-            audio, language=None, beam_size=5, vad_filter=False,
-            word_timestamps=True, condition_on_previous_text=False,
-        )
-        segs = list(segments)   # generator -> list (transcription happens here)
-        log(f"[asr] language={info.language} p={info.language_probability:.2f}, {len(segs)} segments")
 
         lines, words, transcript, dropped = [], [], [], 0
-        for s in segs:
-            txt = _clean_line((s.text or "").strip())
-            if not txt:
-                continue
-            transcript.append(txt)
-            if is_hallucination(txt):
-                dropped += 1
-                continue
-            lines.append({"t": round(float(s.start), 2), "text": txt})
-            for w in (s.words or []):
-                ww = (w.word or "").strip()
-                if ww:
-                    words.append({"start": round(float(w.start), 3), "end": round(float(w.end), 3),
-                                  "word": ww, "prob": round(float(w.probability), 3)})
+        total_segs = 0
+        best_lang, best_prob, best_kept = None, 0.0, -1
 
-        # Drop cross-language hallucinations (e.g. a stray Khmer line in an English song):
-        # keep only lines in the song's DOMINANT script.
+        def _collect_segments(segs_iter, offset_s: float = 0.0) -> int:
+            nonlocal dropped, total_segs
+            kept_here = 0
+            for s in segs_iter:
+                total_segs += 1
+                txt = _clean_line((s.text or "").strip())
+                if not txt:
+                    continue
+                transcript.append(txt)
+                if is_hallucination(txt):
+                    dropped += 1
+                    continue
+                lines.append({"t": round(float(s.start) + offset_s, 2), "text": txt})
+                kept_here += 1
+                for w in (s.words or []):
+                    ww = (w.word or "").strip()
+                    if ww:
+                        words.append({"start": round(float(w.start) + offset_s, 3),
+                                      "end": round(float(w.end) + offset_s, 3),
+                                      "word": ww, "prob": round(float(w.probability), 3)})
+            return kept_here
+
+        if use_chunks:
+            active_sec = sum(iend - istart for istart, iend in islands)
+            log(f"[stem-chunk] {len(islands)} active island(s) ({active_sec:.1f}s/{dur:.1f}s active, {deep_silence_sec:.1f}s <-55dB)")
+            for istart, iend in islands:
+                chunk = audio[int(istart * 16000):int(iend * 16000)]
+                segments, info = model.transcribe(
+                    chunk, language=None, beam_size=5, vad_filter=False,
+                    word_timestamps=True, condition_on_previous_text=False,
+                    no_speech_threshold=0.8,
+                )
+                segs_list = list(segments)
+                kept_here = _collect_segments(segs_list, istart)
+                if kept_here > best_kept or (kept_here == best_kept and info.language_probability > best_prob):
+                    best_lang = info.language
+                    best_prob = float(info.language_probability)
+                    best_kept = kept_here
+            log(f"[asr] chunked lang={best_lang} p={best_prob:.2f}, {total_segs} segments across {len(islands)} islands")
+        else:
+            segments, info = model.transcribe(
+                audio, language=None, beam_size=5, vad_filter=False,
+                word_timestamps=True, condition_on_previous_text=False,
+            )
+            segs_list = list(segments)   # generator -> list (transcription happens here)
+            best_lang = info.language
+            best_prob = float(info.language_probability)
+            log(f"[asr] language={best_lang} p={best_prob:.2f}, {len(segs_list)} segments")
+            _collect_segments(segs_list, 0.0)
+
+        # Keep dominant script plus legitimate bilingual secondary scripts (Latin/CJK),
+        # while still dropping stray single-line hallucinations in unrelated scripts.
         scr = [x for x in (_line_script(l["text"]) for l in lines) if x]
         if scr:
-            dom = max(set(scr), key=scr.count)
+            counts = Counter(scr)
+            dom = counts.most_common(1)[0][0]
+            total = len(scr)
+            keep_scripts = {dom}
+            for sc in ("latin", "cjk"):
+                if counts[sc] >= 2 and (sc == "latin" or counts[sc] >= 4 or (counts[sc] / total) >= 0.10):
+                    keep_scripts.add(sc)
             before = len(lines)
-            lines = [l for l in lines if (_line_script(l["text"]) or dom) == dom]
+            lines = [l for l in lines if (_line_script(l["text"]) or dom) in keep_scripts]
             dropped += before - len(lines)
 
         instrumental = len(lines) < a.min_lines
@@ -286,11 +408,11 @@ def main():
             reconciled = bool(ref)
 
         result = {
-            "language": info.language, "language_prob": round(float(info.language_probability), 3),
+            "language": best_lang, "language_prob": round(float(best_prob), 3),
             "duration": round(dur, 2), "instrumental": instrumental,
             "lines": lines, "words": words, "transcript": "\n".join(transcript),
             "reconciled": reconciled, "corrected": corrected,
-            "kept": len(lines), "dropped": dropped, "segments": len(segs),
+            "kept": len(lines), "dropped": dropped, "segments": total_segs,
             "source": "asr",
         }
         log(f"[asr] kept {len(lines)} lines, dropped {dropped} hallucination(s), "
