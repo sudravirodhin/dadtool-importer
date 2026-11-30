@@ -967,7 +967,7 @@ def remap(out_dir=None, *, dry_run: bool = False, allow_running: bool = False) -
             unmatched.append((newkey, e.get("title")))
             continue
         moved = []
-        for ext in (".lrc", ".txt", ".words.json", ".offset"):
+        for ext in (".lrc", ".en.lrc", ".txt", ".words.json", ".offset"):
             src, dst = out / f"{match}{ext}", out / f"{newkey}{ext}"
             if src.exists():
                 if not dry_run:
@@ -1159,10 +1159,34 @@ def romanize_korean(word: str) -> str:
     return "".join(out)
 
 
-def transliterate_line(line: str) -> str:
-    """Convert Japanese to Romaji, Korean to Revised Romanization, and other scripts to ASCII."""
+_UE5_PUNCT_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2026": "...",
+})
+
+
+def _transliterate_other(text: str) -> str:
+    """Keep Basic Latin + Latin-1/Ext-A accents UE5 Roboto renders; ASCII-fold higher scripts."""
     import anyascii
 
+    norm = text.translate(_UE5_PUNCT_TRANS)
+    out: list[str] = []
+    for ch in norm:
+        o = ord(ch)
+        if o <= 0x017F and ch != "\u00ad":
+            out.append(ch)
+        else:
+            out.append(anyascii.anyascii(ch))
+    return "".join(out)
+
+
+def transliterate_line(line: str) -> str:
+    """Convert Japanese to Romaji, Korean to Revised Romanization, preserving UE5 Latin accents."""
     parts: list[str] = []
     k = None
     prev_kind: str | None = None
@@ -1172,7 +1196,7 @@ def transliterate_line(line: str) -> str:
         ch0 = tok[0]
         if "\uac00" <= ch0 <= "\ud7a3":
             rom = romanize_korean(tok)
-            if parts and parts[-1] and parts[-1][-1].isascii() and parts[-1][-1].isalnum():
+            if parts and parts[-1] and parts[-1][-1].isalnum():
                 parts.append(" ")
             parts.append(rom)
             prev_kind = "ko"
@@ -1185,8 +1209,8 @@ def transliterate_line(line: str) -> str:
             parts.append(ja)
             prev_kind = "ja"
         else:
-            asc = anyascii.anyascii(tok)
-            if asc and prev_kind in ("ko", "ja") and asc[0].isascii() and asc[0].isalnum():
+            asc = _transliterate_other(tok)
+            if asc and prev_kind in ("ko", "ja") and asc[0].isalnum():
                 parts.append(" ")
             parts.append(asc)
             prev_kind = "other"
