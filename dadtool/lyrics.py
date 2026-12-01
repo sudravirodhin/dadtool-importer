@@ -35,7 +35,9 @@ from .lrc_common import (
     DURATION_TOLERANCE_S,
     LRCLIB_URL as LRCLIB,
     fetch_lrclib,
+    fetch_lrclib_candidates,
     format_ts as _ts,
+    parse_lrc_lines,
     read_lrc_tags as _read_lrc_tags,
     split_long_lines,
     write_no_bom as _write_no_bom,
@@ -130,13 +132,7 @@ def _save_ost_cache(c: dict) -> None:
     os.replace(tmp, _OST_CACHE)
 
 
-def _fetch_synced_text(artist: str, title: str, duration: int = 0) -> str | None:
-    """Best-available synced LRC: LRClib (duration-matched, accurate) first, then
-    syncedlyrics multi-provider (Musixmatch/NetEase/Genius/Megalobiz) for broader coverage
-    of niche soundtrack tracks LRClib lacks."""
-    text = fetch_lrclib(artist, title, duration)
-    if text:
-        return text
+def _syncedlyrics_search(artist: str, title: str) -> str | None:
     term = f"{title} {artist}".strip()
     if not term:
         return None
@@ -154,6 +150,41 @@ def _fetch_synced_text(artist: str, title: str, duration: int = 0) -> str | None
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+def _fetch_synced_text(artist: str, title: str, duration: int = 0) -> str | None:
+    """Best-available synced LRC: LRClib (duration-matched, accurate) first, then
+    syncedlyrics multi-provider (Musixmatch/NetEase/Genius/Megalobiz) for broader coverage
+    of niche soundtrack tracks LRClib lacks."""
+    text = fetch_lrclib(artist, title, duration)
+    if text:
+        return text
+    return _syncedlyrics_search(artist, title)
+
+
+def _fetch_online_candidates(
+    artist: str,
+    title: str,
+    duration: float = 0.0,
+    *,
+    max_candidates: int = 5,
+) -> list[tuple[str, float, str]]:
+    """Fetch distinct synced LRC candidates from LRClib plus syncedlyrics fallback."""
+    cands = list(fetch_lrclib_candidates(artist, title, duration, max_candidates=max_candidates))
+    seen_sigs: set[tuple] = set()
+    for raw_lrc, _cdur, _tname in cands:
+        lns = parse_lrc_lines(raw_lrc)
+        if lns:
+            seen_sigs.add((len(lns), round(lns[0]["t"], 1), lns[0]["text"].lower()[:24], round(lns[-1]["t"], 1)))
+    if len(cands) < max_candidates:
+        sl = _syncedlyrics_search(artist, title)
+        if sl:
+            lns = parse_lrc_lines(sl)
+            if len(lns) >= 4:
+                sig = (len(lns), round(lns[0]["t"], 1), lns[0]["text"].lower()[:24], round(lns[-1]["t"], 1))
+                if sig not in seen_sigs:
+                    cands.append((sl, 0.0, title))
+    return cands[:max_candidates]
 
 
 def _normalize(s: str) -> str:
@@ -1258,7 +1289,8 @@ def _format_lrc(title: str, artist: str, lines: list[dict], by: str = BY_TAG) ->
 
 def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
              model: str | None = None, out_dir=None, allow_running: bool = False,
-             transliterate: bool = False) -> dict:
+             transliterate: bool = False, verify_sync: bool | None = None,
+             probe: dict | None = None, asr_only: bool = False) -> dict:
     """Generate (or refresh) the .lrc for an imported song folder. Writes into the mod
     cache (or out_dir). Refuses while the game is running unless allow_running."""
     gamestate.refuse_if_running(allow=allow_running)
@@ -1276,12 +1308,13 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
 
     key = song_key(m)
     artist, title = _artist_title(m)
-    model = model or _cfg().get("lyrics_model") or "large-v3"
-    timing = timing or _cfg().get("lyrics_timing_model") or "auto"
+    cfg = _cfg()
+    model = model or cfg.get("lyrics_model") or "large-v3"
+    timing = timing or cfg.get("lyrics_timing_model") or "auto"
     start_off = float(m.get("startSongOffset") or 0.0)
-
-    data = _run_worker(audio, title, artist, reference, model)
-    eff_transliterate = transliterate or _cfg().get("transliterate_lyrics", False)
+    end_off = float(m.get("endSongOffset") or 0.0)
+    eff_transliterate = transliterate or cfg.get("transliterate_lyrics", False)
+    eff_verify = bool(cfg.get("zero_trust_lyrics_sync", True)) if verify_sync is None else bool(verify_sync)
 
     out.mkdir(parents=True, exist_ok=True)
     lrc_p = out / f"{key}.lrc"
@@ -1289,31 +1322,124 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
     words_p = out / f"{key}.words.json"
     miss_p = out / f"{key}.miss"
 
-    if data.get("instrumental"):
-        _backup_existing(lrc_p)
-        if lrc_p.exists():
-            lrc_p.unlink()
-        _write_no_bom(miss_p, "instrumental: no vocal lyrics detected by ASR\n")
-        return {"key": key, "instrumental": True, "out": str(miss_p), "title": title}
+    # Zero-Trust Online Path: verify online candidates directly against game-time audio probes
+    accepted_online = None
+    sync_verdict = None
+    if not asr_only and reference != "off" and eff_verify and timing == "auto":
+        from . import sync_verify
 
-    src = data.get("source", "asr")
-    online_dur = float(data.get("online_duration") or 0.0)
-    audio_dur = float(data.get("duration") or 0.0)
-    first_t = float(data["lines"][0]["t"]) if data.get("lines") else 0.0
-    # Timing by source: ASR runs on trimmed shipped audio (0-based -> file); online synced
-    # LRCs are timed to the original release (-> subtract start_off), UNLESS LRClib already
-    # matches the post-trim duration AND its opening lyric would otherwise clamp negative.
-    album_timed = (
-        src == "online" and start_off > 0.3 and online_dur > 0 and audio_dur > 0
-        and first_t < start_off
-        and abs(online_dur - (audio_dur - start_off)) + 0.3 < abs(online_dur - audio_dur)
-    )
-    if timing == "auto":
-        eff_timing = "file" if (src != "online" or album_timed) else "subtract-start-offset"
+        if probe is None:
+            probe = sync_verify.probe_one(audio, start_off, end_off)
+        audio_dur = float(probe.get("duration") or 0.0)
+        if reference == "auto":
+            ref_ar, ref_ti = artist, title
+        elif " - " in reference:
+            ref_ar, ref_ti = (p.strip() for p in reference.split(" - ", 1))
+        else:
+            ref_ar, ref_ti = artist, reference
+
+        cands = _fetch_online_candidates(ref_ar, ref_ti, audio_dur)
+        rejected_any = False
+        first_unverifiable = None
+        for raw_lrc, cdur, _tname in cands:
+            cand_lines = parse_lrc_lines(raw_lrc)
+            if not cand_lines:
+                continue
+            ev = sync_verify.evaluate_sync(probe, cand_lines, raw_candidate=True)
+            v = ev["verdict"]
+            if v == "OK":
+                accepted_online = (cand_lines, "audio-verified", "dadtool (online synced LRC, audio-verified)", "OK")
+                break
+            if v == "SHIFTED":
+                shifted = sync_verify.shift_lrc_lines(cand_lines, ev["shift_s"])
+                accepted_online = (
+                    shifted,
+                    "audio-aligned",
+                    f"dadtool (online synced LRC, audio-aligned {ev['shift_s']:+.2f}s)",
+                    "SHIFTED",
+                )
+                break
+            if v in ("WRONG_SONG", "DRIFT"):
+                rejected_any = True
+                continue
+            if v == "UNVERIFIABLE" and first_unverifiable is None:
+                first_unverifiable = (cand_lines, cdur)
+
+        if accepted_online is None and first_unverifiable is not None and not rejected_any:
+            cand_lines, cdur = first_unverifiable
+            first_t = float(cand_lines[0]["t"]) if cand_lines else 0.0
+            album_timed = (
+                start_off > 0.3 and cdur > 0 and audio_dur > 0
+                and first_t < start_off
+                and abs(cdur - (audio_dur - start_off)) + 0.3 < abs(cdur - audio_dur)
+            )
+            if not album_timed and start_off > 0:
+                cand_lines = [
+                    {**ln, "t": max(0.0, round(ln["t"] - start_off, 2))}
+                    for ln in cand_lines
+                    if round(ln["t"] - start_off, 2) >= 0.0
+                ]
+                eff_t = "subtract-start-offset"
+            else:
+                eff_t = "file"
+            if cand_lines:
+                accepted_online = (cand_lines, eff_t, "dadtool (online synced LRC, unverified)", "UNVERIFIABLE")
+
+    if accepted_online is not None:
+        lines, eff_timing, by, sync_verdict = accepted_online
+        words = []
+        src = "online"
+        data = {
+            "language": probe.get("lang") if probe else None,
+            "transcript": "\n".join(ln["text"] for ln in lines),
+            "corrected": 0,
+            "reconciled": True,
+            "dropped": 0,
+        }
     else:
-        eff_timing = timing
-    lines = data["lines"]
-    words = data.get("words") or []
+        run_asr_only = asr_only or (reference != "off" and eff_verify and timing == "auto")
+        data = _run_worker(audio, title, artist, reference, model, asr_only=run_asr_only)
+        if data.get("instrumental"):
+            _backup_existing(lrc_p)
+            if lrc_p.exists():
+                lrc_p.unlink()
+            _write_no_bom(miss_p, "instrumental: no vocal lyrics detected by ASR\n")
+            return {"key": key, "instrumental": True, "out": str(miss_p), "title": title}
+
+        src = data.get("source", "asr")
+        online_dur = float(data.get("online_duration") or 0.0)
+        audio_dur = float(data.get("duration") or 0.0)
+        first_t = float(data["lines"][0]["t"]) if data.get("lines") else 0.0
+        album_timed = (
+            src == "online" and start_off > 0.3 and online_dur > 0 and audio_dur > 0
+            and first_t < start_off
+            and abs(online_dur - (audio_dur - start_off)) + 0.3 < abs(online_dur - audio_dur)
+        )
+        if timing == "auto":
+            if src != "online":
+                # Audio.ogg on disk is untrimmed while game timeline starts at startSongOffset
+                eff_timing = "subtract-start-offset" if start_off > 0.0 else "file"
+            else:
+                eff_timing = "file" if album_timed else "subtract-start-offset"
+        else:
+            eff_timing = timing
+
+        lines = data["lines"]
+        words = data.get("words") or []
+        if eff_timing == "subtract-start-offset" and start_off > 0.0:
+            for l in lines:
+                l["t"] = max(0.0, round(l["t"] - start_off, 2))
+            lines = [l for l in lines if l["t"] >= 0.0]
+            for w in words:
+                w["start"] = max(0.0, round(w["start"] - start_off, 3))
+                w["end"] = max(0.0, round(w["end"] - start_off, 3))
+
+        if src == "online":
+            by = ("dadtool (online synced LRC, album-timed)" if eff_timing == "file"
+                  else "dadtool (online synced LRC, trim-corrected)")
+        else:
+            by = BY_TAG
+
     if eff_transliterate:
         for l in lines:
             l["text"] = transliterate_line(l["text"])
@@ -1322,19 +1448,6 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
         if data.get("transcript"):
             data["transcript"] = "\n".join(transliterate_line(ln) for ln in data["transcript"].splitlines())
 
-    if eff_timing == "subtract-start-offset":
-        for l in lines:
-            l["t"] = max(0.0, round(l["t"] - start_off, 2))
-        lines = [l for l in lines if l["t"] >= 0.0]
-        for w in words:
-            w["start"] = max(0.0, round(w["start"] - start_off, 3))
-            w["end"] = max(0.0, round(w["end"] - start_off, 3))
-
-    if src == "online":
-        by = ("dadtool (online synced LRC, album-timed)" if eff_timing == "file"
-              else "dadtool (online synced LRC, trim-corrected)")
-    else:
-        by = BY_TAG
     _backup_existing(lrc_p)
     _write_no_bom(lrc_p, _format_lrc(title, artist, lines, by))
     _write_no_bom(txt_p, (data.get("transcript") or "") + "\n")
@@ -1349,4 +1462,5 @@ def generate(folder: str, *, reference: str = "auto", timing: str | None = None,
     return {"key": key, "instrumental": False, "out": str(lrc_p), "title": title, "artist": artist,
             "source": src, "lines": len(lines), "language": data.get("language"),
             "corrected": data.get("corrected"), "reconciled": data.get("reconciled"),
-            "dropped": data.get("dropped"), "timing": eff_timing, "start_off": start_off}
+            "dropped": data.get("dropped"), "timing": eff_timing, "start_off": start_off,
+            "sync_verdict": sync_verdict}

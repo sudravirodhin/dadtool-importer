@@ -117,6 +117,76 @@ def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int
     return _ret(None, 0.0)
 
 
+def fetch_lrclib_candidates(
+    artist: str,
+    title: str,
+    duration: float = 0.0,
+    *,
+    timeout: int = 20,
+    log_fn=None,
+    max_candidates: int = 5,
+) -> list[tuple[str, float, str]]:
+    """Return up to ``max_candidates`` unique synced LRC candidates ``(text, dur, track)``."""
+    stripped = _strip_title_tail(title) if title else ""
+    ver_tokens = [m.strip().lower() for m in re.findall(r"[\(\[]([^)\]]+)[\)\]]", stripped) if m.strip()]
+
+    def _ver_mismatch(track_name: str) -> int:
+        if not ver_tokens:
+            return 0
+        tn = (track_name or "").lower()
+        return sum(1 for tok in ver_tokens if tok not in tn)
+
+    cands: list[str] = []
+    for c in (title.strip(), stripped, clean_title(title) if title else ""):
+        if c and c not in cands:
+            cands.append(c)
+    if not cands:
+        return []
+
+    seen_sigs: set[tuple] = set()
+    scored: list[tuple[tuple[int, int, float], str, float, str]] = []
+
+    def _add_candidate(raw_lrc: str, cdur: float, track_name: str, force_bucket: int | None = None) -> None:
+        lns = parse_lrc_lines(raw_lrc)
+        if len(lns) < 4:
+            return
+        sig = (len(lns), round(lns[0]["t"], 1), lns[0]["text"].lower()[:24], round(lns[-1]["t"], 1))
+        if sig in seen_sigs:
+            return
+        diff = abs(cdur - duration) if (duration and cdur) else 0.0
+        if duration and cdur and diff > 30.0:
+            return
+        bucket = force_bucket if force_bucket is not None else (0 if (not duration or not cdur or diff <= DURATION_TOLERANCE_S) else 1)
+        seen_sigs.add(sig)
+        scored.append(((bucket, _ver_mismatch(track_name), diff), raw_lrc, float(cdur or 0.0), track_name))
+
+    for cand in cands:
+        if artist:
+            params: dict[str, str | int] = {"artist_name": artist, "track_name": cand}
+            if duration > 0:
+                params["duration"] = int(duration)
+            st, data = lrclib_get("/api/get", params, timeout=timeout, log_fn=log_fn)
+            if st == 200 and isinstance(data, dict) and data.get("syncedLyrics"):
+                cdur = float(data.get("duration") or 0.0)
+                tname = data.get("trackName") or cand
+                _add_candidate(data["syncedLyrics"], cdur, tname, force_bucket=0)
+
+        q: dict[str, str] = {"track_name": cand}
+        if artist:
+            q["artist_name"] = artist
+        st, results = lrclib_get("/api/search", q, timeout=timeout, log_fn=log_fn)
+        if st == 200 and isinstance(results, list):
+            for c in results:
+                if not c.get("syncedLyrics"):
+                    continue
+                cdur = float(c.get("duration") or 0.0)
+                tname = c.get("trackName") or ""
+                _add_candidate(c["syncedLyrics"], cdur, tname)
+
+    scored.sort(key=lambda item: item[0])
+    return [(raw_lrc, cdur, tname) for _key, raw_lrc, cdur, tname in scored[:max_candidates]]
+
+
 def parse_lrc_lines(text: str) -> list[dict]:
     """Parse timed ``[mm:ss.xx]`` LRC lines (stripping inline word stamps), sorted by time."""
     lines: list[dict] = []

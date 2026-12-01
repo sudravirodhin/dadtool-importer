@@ -42,7 +42,8 @@ This tool works hand-in-hand with **[Marquee (`dadtool-marquee-hud`)](https://gi
 - **Tracks tempo with high precision** using `beat_this` (CPJKU), including true
   downbeats, per-section tempo changes, and automatic half-time-shift correction.
 - **Produces synced `.lrc` lyrics** for [Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud):
-  duration-matched online LRClib lookup or local `faster-whisper` ASR with Romaji/ASCII
+  zero-trust audio-verified LRClib lookup (`faster-whisper` `small` 3-window word probes in
+  game-time coordinates) or local `large-v3` ASR with Romaji/Korean/accented-Latin
   transliteration for imported songs, plus **FMOD-first timeline & splice extraction**
   (`.bank` + `.streams.bank`, including stereo `PCM16` stems, `WAIT`/`TLNB` trim-in offsets,
   and spliced Story / Boss Remix timelines) for built-in songs.
@@ -116,7 +117,7 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 | `challenge generate "<song>"` | generate + write a Challenge (`--difficulty`, `--boss`/`--no-boss`, `--arena`) |
 | `challenge sync` | generate auto challenges for the whole library (`--purge`, `--dry-run`) |
 | `watch` | daemon: auto-import audio dropped into `audio/pending/` (`--once`, `--interval N`) |
-| `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--fmod`, `--cache-fmod`, `--keys`, `--limit N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
+| `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--verify-sync`, `--apply`, `--fmod`, `--cache-fmod`, `--keys`, `--limit N`, `--offset N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
 | `normalize` | LUFS-normalize every `Audio.ogg` to −14 (`--force`) |
 | `rename` | set Song Name/Artist from AcoustID for all songs (`--dry-run`) |
 | `relabel` | rewrite Song Names to `Artist - Title` so the in-game list sorts by artist (`--dry-run`) |
@@ -126,6 +127,7 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 
 ### Helper Scripts
 
+- **`scripts/verify_lyrics_sync.py`** (`dad lyrics --verify-sync`): Zero-trust audio verification against 3-window `faster-whisper` word probes in game-time coordinates (`--apply`, `--offset`, `--limit`, `--skip-asr-regen`), fixing shifted LRCs/ASRs and falling back to `large-v3` ASR when no online candidate aligns.
 - **`scripts/revalidate_lyrics.py`**: Validates cached `.lrc` lyrics in the Marquee mod cache against duration-matched LRClib sources (`--imported-only`, `--upgrade-asr`, `--fix`).
   ```powershell
   .\.venv\Scripts\python.exe scripts/revalidate_lyrics.py --imported-only --upgrade-asr
@@ -275,7 +277,7 @@ spectral intensity profile and tempo:
 Generates `.lrc` drafts and `.miss` markers directly into Marquee's `Scripts/data/lyrics/` folder:
 
 - **FMOD-First Built-In Pipeline (`--fmod`, `--cache-fmod`, `--keys`, `--asr-only`):** Built-in songs extract their exact in-game audio stream straight from `Pagoda/Content/FMOD/Banks/Desktop/MX*.streams.bank` via `fsb5` (plus direct WAV writing for stereo `PCM16` banks and ctypes preloading of the game's bundled `libogg_64.dll` / `libvorbis_64.dll`) and cache encoded MP3s persistently under gitignored `cache/fmod_audio/`. `dadtool/fmod_timeline.py` parses each companion `.bank`'s RIFF chunks (`WAIT`/`INST` + `TLNB` + static `-80 dB` `GBUS` mutes) so built-in `PS_ED_*` trim-in offsets (`La Pantera`, `Echolokators`), spliced Boss Remixes, and 413–542 s Story Mode (`MXE_*`) timelines project accurately onto `GetTimelinePosition()`, with blank clear markers inserted before instrumental gaps.
-- **Duration-Matched Online Fetch (Imported Songs):** Preserves version tags (e.g., `(01.23)`) when querying LRClib within a strict `8` second duration tolerance, and detects post-trim album masters so `startSongOffset` is subtracted cleanly without double-shifting.
+- **Zero-Trust Audio Verification & Duration Matching (Imported Songs):** `dadtool/sync_verify.py` + `scripts/sync_probe_worker.py` sample 1–3 active vocal windows directly from `Audio.ogg` (shifted to `PagodaMusicSubsystem` game-time = `file_time - startSongOffset`), verify online LRClib candidates 1-to-1 before trusting them (`OK` / `SHIFTED` auto-aligned / `DRIFT` or `WRONG_SONG` rejected to `large-v3` ASR fallback), and apply `startSongOffset` consistently on untrimmed `Audio.ogg` ASR transcripts (`dad lyrics --verify-sync`). Preserves version tags (e.g., `(01.23)`) when ranking LRClib candidates.
 - **Polite Offline Whisper ASR:** `scripts/lrcgen_worker.py` runs `faster-whisper` (`large-v3`, int8 CPU) with thread capping (`lyrics_threads`) and Windows `BELOW_NORMAL_PRIORITY_CLASS`, VAD off (to avoid dropping vocals over dense EDM), automatic peak normalization on low-headroom FMOD streams, automatic energy-island chunking (`--stem-chunk`) on mostly-silent isolated vocal stems (preventing 30-second digital-silence hallucinations from wiping out boss-phase choruses), stock hallucination filtering (including contraction/punctuation normalization and CJK/Korean YouTube outro phrases), bilingual-safe script filtering (keeping both Latin and CJK/Korean scripts on dual-language tracks), word-timestamp-backed splitting of merged multi-bar segments (`split_long_lines`), and optional word-level timings.
 - **Romaji, Korean &amp; ASCII Transliteration:** `--romaji` (or `"transliterate_lyrics": true`) converts Japanese Kana/Kanji to Hepburn Romaji (`pykakasi`), Korean Hangul to phonetic Revised Romanization (`romanize_korean`), preserves UE5-renderable Latin accents (`U+0020–U+017F`, such as `á é í ó ú ü ñ ¡ ¿ ä ö ß`), and folds other non-Latin scripts via `anyascii`.
 - **Ollama Proofing, EN Subtitles &amp; Overnight Hole Audit:** `scripts/proof_lyrics_llm.py` proofs ASR drafts against local/LAN Ollama on native Hangul/Spanish/Japanese script before transliterating (with `--translate-en` generating sparse `<key>.en.lrc` English subtitle sidecars for Marquee); `scripts/audit_asr_holes.py` scans built-in FMOD stems for active `300–3400 Hz` gaps and merges missing intro/verse lines non-destructively (`--apply`).
@@ -308,12 +310,15 @@ dadtool/                 the package
   playlist.py            .bjpl playlist codec + album auto-grouping
   challenge.py           procedural Challenge generator (spectral -> waves/bosses/mods/arena)
   lyrics.py              FMOD/online/ASR synced-lyrics (.lrc) producer for Marquee
+  sync_verify.py         zero-trust Whisper word-probe sync verification & alignment
   fmod_timeline.py       FMOD .bank timeline, trim-in, and vocal-slice parser
   lrc_common.py          shared LRClib + LRC/BOM utilities for CLI and worker venvs
   meta / snapshot / backup / overrides / sources / gamestate
 scripts/
   beat_this_worker.py    beat tracker — runs inside the isolated dad-beat conda env
   lrcgen_worker.py       lyrics ASR (faster-whisper) — runs inside lyrics_lab/.venv
+  sync_probe_worker.py   batch 3-window Whisper word prober — runs inside lyrics_lab/.venv
+  verify_lyrics_sync.py  chunked zero-trust lyrics sync audit & repair CLI
   revalidate_lyrics.py   duration-matched check/fix tool for cached .lrc files
   proof_lyrics_llm.py    timestamp-locked Ollama ASR proofer & .en.lrc translator (dry-run by default)
   audit_asr_holes.py     deterministic 300-3400 Hz FMOD stem hole audit & targeted recovery

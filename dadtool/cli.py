@@ -769,6 +769,18 @@ def cmd_lyrics(args) -> None:
     out = Path(args.out) if args.out else lyrics.cache_dir()
     if not lyrics.mod_installed(out):
         raise SystemExit(f"Marquee mod lyrics dir not found ({out}); install the mod or pass --out <dir>")
+    if args.verify_sync:
+        from scripts import verify_lyrics_sync
+        verify_lyrics_sync.run_audit(
+            apply=bool(args.apply),
+            keys=args.keys,
+            song_filter=args.song,
+            offset=args.offset or 0,
+            limit=args.limit or 0,
+            model=args.model or "small",
+            skip_asr_regen=bool(args.skip_asr_regen),
+        )
+        return
     if args.cache_fmod:
         res = lyrics.cache_fmod_audio(args.out, keys=args.keys, force=args.force)
         print(f"FMOD MP3 cache: {res['cached']} extracted, {res['reused']} already cached, "
@@ -860,7 +872,8 @@ def cmd_lyrics(args) -> None:
             try:
                 r = lyrics.generate(folder, reference=args.reference, timing=args.timing,
                                     model=args.model, out_dir=args.out, allow_running=True,
-                                    transliterate=args.romaji)
+                                    transliterate=args.romaji,
+                                    verify_sync=(False if args.no_verify_sync else None))
                 if r.get("instrumental"):
                     miss += 1
                     print(f"  [{i}/{len(todo)}] MISS {folder[:48]}")
@@ -884,14 +897,16 @@ def cmd_lyrics(args) -> None:
         print(f"would generate -> {out / (lyrics.song_key(m) + '.lrc')}  ({a} - {t})")
         return
     r = lyrics.generate(folder, reference=args.reference, timing=args.timing,
-                        model=args.model, out_dir=args.out, transliterate=args.romaji)
+                        model=args.model, out_dir=args.out, transliterate=args.romaji,
+                        verify_sync=(False if args.no_verify_sync else None))
     if r.get("instrumental"):
         print(f"instrumental: wrote {r['out']} (.miss; no lyrics)")
         return
     shift = f" (-{r['start_off']:.1f}s)" if r["timing"] == "subtract-start-offset" else ""
+    sv = f" | verify={r['sync_verdict']}" if r.get("sync_verdict") else ""
     print(f"OK  {r['out']}")
     print(f"  {r['lines']} lines | source={r.get('source')} | lang {r.get('language') or 'n/a'} "
-          f"| {r.get('corrected', 0)} reconciled | timing={r['timing']}{shift}")
+          f"| {r.get('corrected', 0)} reconciled | timing={r['timing']}{shift}{sv}")
     if r.get("source") == "asr":
         print(f"  ASR DRAFT (mishears expected) - proof: {Path(r['out']).with_suffix('.txt')}")
     else:
@@ -1072,7 +1087,17 @@ def main(argv=None) -> None:
     ly.add_argument("--remap", action="store_true",
                     help="rename an orphaned <oldkey>.lrc to a newly-queued key when their [ti:]/[ar:] "
                          "match -- preserves F9/F10 .offset + proofing across a key change (then --queue the rest)")
-    ly.add_argument("--limit", type=int, help="with --all, cap how many are processed")
+    ly.add_argument("--limit", type=int, help="with --all/--verify-sync, cap how many are processed")
+    ly.add_argument("--verify-sync", action="store_true",
+                    help="audit (or with --apply, repair) sync of imported .lrc files against audio")
+    ly.add_argument("--no-verify-sync", action="store_true",
+                    help="disable zero-trust audio verification during generation")
+    ly.add_argument("--apply", action="store_true",
+                    help="with --verify-sync, write aligned/repaired .lrc files")
+    ly.add_argument("--offset", type=int, default=0,
+                    help="with --verify-sync, start index into imported songs for chunked runs")
+    ly.add_argument("--skip-asr-regen", action="store_true",
+                    help="with --verify-sync --apply, defer large-v3 ASR regeneration on DRIFT/WRONG_SONG tracks")
     ly.add_argument("--romaji", action="store_true",
                     help="transliterate Japanese Kanji/Kana to Romaji (Hepburn) and other non-ASCII languages to Latin ASCII")
     ly.add_argument("--dry-run", action="store_true")
