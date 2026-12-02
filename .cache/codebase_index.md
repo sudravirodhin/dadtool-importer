@@ -1,6 +1,6 @@
 # dadtool Codebase Index (Auto-Generated)
 
-Updated: 2026-12-02 04:57 UTC | 33 `.py` files | 10,139L / 406,246B (~101,561 tok) | Refresh: `python scripts/refresh_cache.py`
+Updated: 2026-12-02 09:01 UTC | 33 `.py` files | 10,396L / 418,586B (~104,646 tok) | Refresh: `python scripts/refresh_cache.py`
 
 ## 1. Shared Helpers & Canonical Utilities
 - `dadtool/paths.py` (102L): `load_config:38`, `saved_dir:52`, `imported_songs_dir:63`, `imported_songs:67`, `savegames_dir:78`, `sanitize_filename:82`, `file_hash:88` *(+2)*
@@ -50,7 +50,7 @@ Updated: 2026-12-02 04:57 UTC | 33 `.py` files | 10,139L / 406,246B (~101,561 to
 |`scripts/audit_asr_holes.py`|480|gamestate,lyrics,paths,lrc_common|log:40,scan_stem_holes:72,main:269|
 |`scripts/beat_this_worker.py`|94|-|main:36|
 |`scripts/lrcgen_worker.py`|514|lrc_common|log:46,normalize:79,is_hallucination:83,fetch_reference:203,fetch_synced:229,reconcile:264,main:431|
-|`scripts/proof_lyrics_llm.py`|632|fmod_timeline,gamestate,lyrics,meta,paths,lrc_common|log:74,resolve_ollama:89,validate_fixes:187,proof_one:309,translate_one:368,main:446|
+|`scripts/proof_lyrics_llm.py`|889|fmod_timeline,gamestate,lyrics,meta,paths,lrc_common|log:141,resolve_ollama:156,validate_fixes:254,proof_one:456,translate_one:565,main:696|
 |`scripts/revalidate_lyrics.py`|269|gamestate,lyrics,meta,paths,lrc_common|log:28,get_audio_duration:32,main:62|
 |`scripts/sync_probe_worker.py`|273|-|log:26,vocal_band_energy_1s:30,pick_windows:46,probe_audio:119,main:196|
 |`scripts/verify_lyrics_sync.py`|378|gamestate,lyrics,meta,paths,sync_verify,lrc_common|log:27,run_audit:117,main:349|
@@ -58,6 +58,6 @@ Updated: 2026-12-02 04:57 UTC | 33 `.py` files | 10,139L / 406,246B (~101,561 to
 ## 4. CLI Commands & Runtime Boundaries
 - **CLI (`dadtool/cli.py`)**: `cmd_status:14`, `cmd_snapshot:25`, `cmd_diff:35`, `cmd_analyze:62`, `cmd_preview:69`, `cmd_write:88`, `cmd_batch:128`, `cmd_restore:196`, `cmd_revalidate:233`, `cmd_collect:249`, `cmd_ingest:262`, `cmd_import_song:273`, `cmd_watch:285`, `cmd_rename:296`, `cmd_relabel:326`, `cmd_normalize:369`, `cmd_list:405`, `cmd_remove:475`, `cmd_playlist_list:570`, `cmd_playlist_create:592`, `cmd_playlist_delete:610`, `cmd_playlist_auto:621`, `cmd_challenge_plan:658`, `cmd_challenge_generate:700`, `cmd_challenge_sync:721`, `cmd_lyrics:769`
 - **Subprocess**: `gamestate.py`[subprocess.run:34,91]; `importer.py`[subprocess.run:35]; `loudness.py`[subprocess.run:28,44]; `lyrics.py`[subprocess.run:643,1217]; `sync_verify.py`[subprocess.Popen:109]; `tracker.py`[subprocess.run:65]; `worker.py`[subprocess.Popen:80]; `audit_asr_holes.py`[subprocess.run:47,61]; `revalidate_lyrics.py`[subprocess.run:49]
-- **Network**: `lyrics.py`[syncedlyrics.search:150]; `metadata.py`[acoustid.match:103]; `lrcgen_worker.py`[syncedlyrics.search:211,247]; `proof_lyrics_llm.py`[urlopen:85]
+- **Network**: `lyrics.py`[syncedlyrics.search:150]; `metadata.py`[acoustid.match:103]; `lrcgen_worker.py`[syncedlyrics.search:211,247]; `proof_lyrics_llm.py`[urlopen:152]
 - **Writes/Deletes**: `backup.py`[shutil.copytree:36, shutil.rmtree:45,52]; `cache.py`[os.replace:61,117]; `challenge.py`[write_meta:288, backup_saved:285]; `cli.py`[backup_saved:142,205,303,361,376,527,616,649,750, write_meta:321,365, os.replace:396, shutil.rmtree:534,753]; `daemon.py`[backup_saved:41]; `importer.py`[write_meta:165,233, backup_saved:141,205, shutil.rmtree:212]; `lyrics.py`[shutil.copytree:110, os.replace:139,596,651, write_bytes:572,1228, _write_no_bom:874,892,970-971,984,1060,1062,1075,1583,1629-1630,1632]; `meta.py`[write_bytes:54,56,58,60]; `playlist.py`[write_bytes:236, backup_saved:231]; `writer.py`[write_meta:175, backup_saved:174]
-- **Game Guards**: `challenge.py`[refuse_if_running:283]; `cli.py`[is_game_running:19,880, preflight:137,199, refuse_if_running:45]; `gamestate.py`[is_game_running:105]; `importer.py`[refuse_if_running:121,197]; `lyrics.py`[refuse_if_running:859,1096,1473, is_game_running:865]; `playlist.py`[refuse_if_running:229]; `writer.py`[is_game_running:142, preflight:164]; `audit_asr_holes.py`[refuse_if_running:296, is_game_running:360]; `proof_lyrics_llm.py`[refuse_if_running:464,561,609]; `revalidate_lyrics.py`[refuse_if_running:78]; `verify_lyrics_sync.py`[refuse_if_running:133, is_game_running:195]
+- **Game Guards**: `challenge.py`[refuse_if_running:283]; `cli.py`[is_game_running:19,880, preflight:137,199, refuse_if_running:45]; `gamestate.py`[is_game_running:105]; `importer.py`[refuse_if_running:121,197]; `lyrics.py`[refuse_if_running:859,1096,1473, is_game_running:865]; `playlist.py`[refuse_if_running:229]; `writer.py`[is_game_running:142, preflight:164]; `audit_asr_holes.py`[refuse_if_running:296, is_game_running:360]; `proof_lyrics_llm.py`[refuse_if_running:720,818,866]; `revalidate_lyrics.py`[refuse_if_running:78]; `verify_lyrics_sync.py`[refuse_if_running:133, is_game_running:195]

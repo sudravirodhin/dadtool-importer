@@ -45,6 +45,7 @@ from dadtool.lrc_common import (
 
 DEFAULT_HOSTS = ("http://127.0.0.1:11434", "http://192.168.0.247:11434")
 PREFERRED_MODELS = (
+    "huihui_ai/qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M",
     "huihui_ai/qwen3.5-abliterated:9b-Claude",
     "richardyoung/qwen3-14b-abliterated:IQ4_XS",
     "richardyoung/qwen3-14b-abliterated:latest",
@@ -53,6 +54,71 @@ _TS_LINE_RE = re.compile(r"^(\s*(?:\[\d{1,2}:\d{2}(?:\.\d{1,3})?\])+)(.*)$")
 _ONE_TS_RE = re.compile(r"\[(\d{1,2}):(\d{2}(?:\.\d{1,3})?)\]")
 _ANY_TS_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+
+TRANS_MIN_DUR_SEC = 0.80
+TRANS_TARGET_MAX_CHARS = 48
+TRANS_HARD_MAX_CHARS = 52
+TRANS_MAX_CPS = 24.0
+_FILLER_TOKENS = frozenset({
+    "a", "ah", "ai", "aye", "ba", "da", "dance", "di", "eh", "ei", "ey", "go",
+    "ha", "hah", "hey", "hm", "hmm", "kitty", "la", "lets", "ma", "mmm", "na",
+    "oe", "oh", "ok", "okay", "oo", "ooh", "party", "shh", "uh", "uhh", "um",
+    "whoa", "wo", "woah", "woo", "ya", "yay", "yea", "yeah", "yo", "yoyo",
+})
+_FOREIGN_HINT_WORDS = frozenset({
+    # Spanish / Spanglish
+    "y", "de", "del", "el", "los", "las", "un", "una", "que", "por", "para", "con",
+    "sin", "como", "pero", "yo", "tu", "su", "te", "se", "es", "son", "esta", "estas",
+    "estoy", "soy", "eres", "era", "fue", "voy", "vas", "va", "vamos", "tengo", "tiene",
+    "tienes", "hacer", "haces", "hazme", "quiero", "siento", "veo", "mira", "miras",
+    "conoces", "tropece", "celosa", "carino", "chica", "leida", "tranquila", "idiota",
+    "cuerpo", "acusa", "cuento", "cuadra", "senor", "fuego", "miedo", "miedos", "cien",
+    "rico", "riquisimo", "rikisimo", "melodia", "melodias", "confia", "vocal",
+    "prenderme", "dormir", "llamas", "piel", "perder", "brokame", "rocame", "caer",
+    "delirio", "atame", "despacio", "caricia", "llorame", "noche", "codicia",
+    "susurraste", "fantasia", "fantasias", "mundo", "dos", "todo", "suelo", "patera",
+    "mila", "calguera", "hoguera", "hoquera", "fiera", "pequeno", "muy", "amigo",
+    "realidad", "prometido", "calle", "bala", "balas", "fiesta", "males", "alejo",
+    "alegro", "bailando", "consigo", "respuesta", "dale", "celebro", "arriesgo", "curar",
+    "pa", "comience", "suavemente", "besame", "besa", "besas", "beso", "besos", "labios",
+    "otra", "vez", "ratito", "poquito", "aire", "sueno", "alma", "boca", "calma", "prisa",
+    "despacito", "acercate", "valiente", "intentando", "sabemos", "termina", "secreto",
+    "encuentro", "anhelo", "pregunto", "escaparme", "preso", "damelo", "mi", "me", "lo",
+    "bandera", "caballera", "sopa", "piedra", "patas", "pata", "sombras",
+    # German
+    "ich", "du", "er", "sie", "wir", "ihr", "und", "der", "die", "das", "ein", "eine",
+    "nicht", "ist", "sind", "mit", "zu", "auf", "vor", "mir", "aus", "mensch",
+    "maschine", "plastik", "stahl", "zieht", "leicht", "bild", "dient", "heute", "hilft",
+    "bald", "bist", "kalt", "zukunft", "erwacht", "verschlingt", "nacht", "vereint",
+    "licht", "augen", "wild", "zeit", "steht", "still", "neues", "gewilde", "adern",
+    "fliesst", "gift", "milde", "brennt", "dunkles", "gedicht", "keine", "traume",
+    "fahnen", "klang", "macht", "geboren", "qual", "entkommen", "spiel", "gute", "blick",
+    "fleisch", "gehalter", "fragen",
+    # French
+    "je", "elle", "nous", "vous", "les", "des", "est", "pas", "dans", "cest", "mais",
+    "avec", "pour", "sur", "mon", "ton",
+})
+_EN_HINT_WORDS = frozenset({
+    "i", "im", "ive", "ill", "id", "you", "your", "youre", "youve", "youll",
+    "he", "his", "him", "she", "her", "hers", "we", "were", "our", "they", "them",
+    "their", "the", "a", "an", "and", "but", "or", "not", "dont", "cant", "wont",
+    "didnt", "isnt", "arent", "was", "are", "am", "is", "be", "been", "being",
+    "have", "has", "had", "will", "would", "could", "should", "can", "do", "does",
+    "did", "it", "its", "this", "that", "these", "those", "with", "from", "into",
+    "onto", "through", "over", "under", "while", "until", "when", "where", "what",
+    "who", "why", "how", "all", "just", "now", "out", "down", "off", "up", "back",
+    "away", "never", "always", "still", "very", "to", "of", "for", "at", "by", "if",
+    "as", "my", "me", "in", "on", "so", "too", "here", "there", "need", "want",
+    "wanted", "came", "got", "let", "make", "made", "say", "said", "called",
+    "picked", "hid", "playing", "learned", "wait", "smile", "grew", "pride", "live",
+    "living", "dream", "cheer", "scream", "shadows", "bright", "light", "dark",
+    "flame", "heat", "place", "face", "name", "frame", "game", "fame", "cut", "hard",
+    "within", "touch", "wound", "drop", "claws", "side", "glance", "gave", "blow",
+    "final", "sink", "cry", "leap", "eating", "eat", "slow", "small", "holes",
+    "record", "fold", "every", "note", "hit", "tearing", "apart", "move", "fire",
+    "spark", "voice", "deep", "lost", "tighten", "hear", "die", "ruins",
+    "devastation", "bargain", "teeth", "night", "silence", "ignite", "envy", "papa",
+})
 
 SYSTEM_PROMPT = """You proofread timestamp-locked speech-recognition (ASR) song lyric lines.
 Rules:
@@ -63,12 +129,13 @@ Rules:
 5. Do NOT emit capitalization-only or minor punctuation-only changes.
 6. Return JSON only matching: {"fixes": [{"i": <line_index_int>, "text": "<corrected line text>"}]}. Include ONLY indices that need a real word or accent correction; return {"fixes": []} if nothing clearly needs fixing."""
 
-TRANSLATE_SYSTEM_PROMPT = """You translate non-English song lyric lines into natural, concise English karaoke subtitles.
+TRANSLATE_SYSTEM_PROMPT = """You translate non-English song lyric lines into punchy, combat-readable English subtitles (3-8 words max) for fast rhythm-action combat (130-194 BPM).
 Rules:
-1. Inspect every numbered line. ONLY translate lines that contain non-English words (Korean, Spanish, Japanese, German, French, etc.).
-2. OMIT lines that are already pure English (or vocalizations like "Yeah", "Ooh", "Na na na", "3, 2").
-3. Keep each translation natural, singable/readable in length (fit on a single subtitle line), and NEVER include timestamps like [00:12.34].
-4. Return JSON only matching: {"translations": [{"i": <line_index_int>, "en": "<concise English translation>"}]}."""
+1. Only lines requiring translation are listed below, each prefixed with `i: [max=Nch]`. Keep strict 1-to-1 index correspondence on `i` and NEVER shift adjacent lines.
+2. OMIT any line that is already pure English or near-English (even with a loanword or song title like "La Pantera"), and any vocalizations/shouts/fillers ("Na na na", "Ah ah", "Oh", "Yeah").
+3. Favor natural 3-8 word idiomatic paraphrases that convey the meaning at one glance. Condense repetitive chants (e.g. "bullet, bullet..." repeated 5+ times -> a short punchy gloss like "Bullets flying!" — NEVER output meta words like "repeat").
+4. STRICTLY stay within each line's `[max=Nch]` character cap (ideally <= 48 chars, never multi-clause, never include timestamps like [00:12.34]). If a line cannot fit meaningfully under its cap, omit it.
+5. Return JSON only matching: {"translations": [{"i": <exact_line_index_int>, "en": "<concise English subtitle>"}]}."""
 
 
 def log(*args):
@@ -263,15 +330,90 @@ def _load_native_builtin_lines(key: str, meta_entry: dict | None, ost_cache: dic
     return [{"t": float(l["t"]), "text": l["text"].strip()} for l in out_lines if (l.get("text") or "").strip()]
 
 
+def _cue_char_budget(
+    dur_s: float,
+    *,
+    max_chars: int = TRANS_HARD_MAX_CHARS,
+    max_cps: float = TRANS_MAX_CPS,
+    min_dur: float = TRANS_MIN_DUR_SEC,
+) -> int:
+    if dur_s < min_dur:
+        return 0
+    budget = min(int(max_chars), int(dur_s * max_cps))
+    return budget if budget >= 10 else 0
+
+
+def _is_filler_or_vocalization(text: str) -> bool:
+    fold = _ascii_fold(text)
+    toks = re.findall(r"[a-z]+", fold)
+    if not toks:
+        return True
+    if all(tok in _FILLER_TOKENS for tok in toks):
+        return True
+    if len(toks) == 1 and len(set(toks[0])) <= 2:
+        return True
+    return False
+
+
+def _is_near_english_rephrase(orig_text: str, en_text: str) -> bool:
+    if _HANGUL_RE.search(orig_text) or lyrics.is_japanese(orig_text):
+        return False
+    orig_clean = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", _ascii_fold(orig_text))).strip()
+    en_clean = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", _ascii_fold(en_text))).strip()
+    if not orig_clean or not en_clean:
+        return True
+    if difflib.SequenceMatcher(None, orig_clean, en_clean).ratio() >= 0.78:
+        return True
+    orig_toks = re.findall(r"[a-z]+", orig_clean)
+    en_toks = re.findall(r"[a-z]+", en_clean)
+    if orig_toks and (len(set(orig_toks) & set(en_toks)) / len(set(orig_toks))) >= 0.72:
+        return True
+    return False
+
+
+def _is_pure_english_latin(text: str) -> bool:
+    if any(ord(ch) > 127 for ch in text):
+        return False
+    toks = re.findall(r"[a-z]+", text.lower().replace("'", ""))
+    if not toks:
+        return True
+    if all(tok in {"la", "pantera", "panteras", "kumala", "bumbala", "kumbala"} for tok in toks):
+        return True
+    # Only unambiguous non-title foreign words trigger foreign detection ("me"/"die" collide with English)
+    en_hits = sum(1 for tok in toks if tok in _EN_HINT_WORDS)
+    ambig = {"me", "sombras", "amigo"} | ({"die"} if en_hits >= 2 else set())
+    unambig_foreign = [
+        tok for tok in toks
+        if tok in _FOREIGN_HINT_WORDS and tok not in ambig
+    ]
+    loan_or_foreign = [
+        tok for tok in toks
+        if tok in _FOREIGN_HINT_WORDS and tok not in ({"me"} | ({"die"} if en_hits >= 2 else set()))
+    ]
+    if not unambig_foreign:
+        if len(loan_or_foreign) <= 1 and en_hits >= max(1 if len(toks) <= 5 else 3, int(len(toks) * 0.45)):
+            return True
+    return False
+
+
 def _extract_lrc_timed(lrc_path: Path) -> tuple[list[str], list[dict]]:
     raw_lines = lrc_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").splitlines()
+    all_ts = sorted(
+        _parse_first_ts(m.group(1))
+        for ln in raw_lines
+        for m in (_TS_LINE_RE.match(ln),)
+        if m
+    )
     timed: list[dict] = []
     for raw_idx, ln in enumerate(raw_lines):
         m = _TS_LINE_RE.match(ln)
         if m:
             txt = m.group(2).strip()
             if txt:
-                timed.append({"raw_idx": raw_idx, "ts": m.group(1), "t": _parse_first_ts(m.group(1)), "text": txt})
+                t = _parse_first_ts(m.group(1))
+                nxt = next((nt for nt in all_ts if nt > t), None)
+                dur = round(nxt - t, 3) if nxt is not None else 5.0
+                timed.append({"raw_idx": raw_idx, "ts": m.group(1), "t": t, "dur": dur, "text": txt})
     return raw_lines, timed
 
 
@@ -293,15 +435,20 @@ def _resolve_prompt_lines(
     )
     if aligned:
         prompt_lines = [
-            {"raw_idx": e["raw_idx"], "ts": e["ts"], "t": e["t"], "text": n["text"]}
+            {"raw_idx": e["raw_idx"], "ts": e["ts"], "t": e["t"], "dur": e["dur"], "text": n["text"]}
             for e, n in zip(timed, native)
         ]
         return prompt_lines, True
     if force_cache:
-        prompt_lines = [
-            {"raw_idx": -1, "ts": f"[{format_ts(n['t'])}]", "t": n["t"], "text": n["text"]}
-            for n in native
-        ]
+        all_t = [float(n["t"]) for n in native]
+        prompt_lines = []
+        for idx_n, n in enumerate(native):
+            t_cur = float(n["t"])
+            nxt = next((nt for nt in all_t[idx_n + 1 :] if nt > t_cur), None)
+            dur = round(nxt - t_cur, 3) if nxt is not None else 5.0
+            prompt_lines.append(
+                {"raw_idx": -1, "ts": f"[{format_ts(n['t'])}]", "t": n["t"], "dur": dur, "text": n["text"]}
+            )
         return prompt_lines, True
     return timed, False
 
@@ -365,6 +512,56 @@ def proof_one(
     return raw_lines, timed, prompt_lines, final_fixes, rejected, used_native
 
 
+def _condense_over_budget(
+    host: str,
+    model: str,
+    over_budget: dict[int, str],
+    prompt_lines: list[dict],
+    budgets: dict[int, int],
+) -> dict[int, str]:
+    """Run one targeted Ollama pass to shorten translations exceeding their cue char budget."""
+    lines_req = [
+        f"{idx}: [max={budgets[idx]}ch] {prompt_lines[idx]['text']} -> {draft}"
+        for idx, draft in sorted(over_budget.items())
+    ]
+    sys_msg = (
+        "Shorten each numbered English subtitle strictly under its `[max=Nch]` cap. "
+        "Keep a natural 2-6 word combat gloss, preserve the core meaning, and condense repetitions. "
+        "Omit an index if it cannot fit cleanly under N chars. "
+        'Return JSON only: {"translations": [{"i": <int>, "en": "<short English>"}]}.'
+    )
+    resp = _ollama_json(
+        host,
+        "/api/chat",
+        payload={
+            "model": model,
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0.1, "num_ctx": 4096},
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": "\n".join(lines_req)},
+            ],
+        },
+        timeout=120,
+    )
+    content = ((resp.get("message") or {}).get("content") or "").strip()
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        return {}
+    out: dict[int, str] = {}
+    for item in (parsed.get("translations") or []):
+        if not isinstance(item, dict):
+            continue
+        idx = item.get("i")
+        en = item.get("en")
+        if isinstance(idx, int) and idx in over_budget and isinstance(en, str):
+            out[idx] = lyrics.transliterate_line(en.strip())
+    return out
+
+
 def translate_one(
     host: str,
     model: str,
@@ -375,6 +572,9 @@ def translate_one(
     meta_entry: dict | None = None,
     ost_cache: dict | None = None,
     force_cache: bool = False,
+    max_chars: int = TRANS_HARD_MAX_CHARS,
+    max_cps: float = TRANS_MAX_CPS,
+    min_dur: float = TRANS_MIN_DUR_SEC,
 ) -> tuple[list[str], list[dict], list[dict], dict[int, str], int, bool]:
     """Generate concise English subtitle translations for non-English lines via Ollama."""
     raw_lines, timed = _extract_lrc_timed(lrc_path)
@@ -384,10 +584,30 @@ def translate_one(
     prompt_lines, used_native = _resolve_prompt_lines(
         lrc_path.stem, timed, meta_entry, ost_cache or {}, force_cache=force_cache,
     )
-    numbered = "\n".join(f"{i}: {entry['text']}" for i, entry in enumerate(prompt_lines))
+    has_cjk_song = any(_HANGUL_RE.search(pl["text"]) or lyrics.is_japanese(pl["text"]) for pl in prompt_lines)
+
+    budgets: dict[int, int] = {}
+    numbered_lines: list[str] = []
+    for i, entry in enumerate(prompt_lines):
+        txt = entry["text"]
+        dur_s = float(entry.get("dur", 5.0))
+        ineligible = (
+            _is_filler_or_vocalization(txt)
+            or (has_cjk_song and txt.strip().isascii())
+            or (not has_cjk_song and _is_pure_english_latin(txt))
+        )
+        b = 0 if ineligible else _cue_char_budget(dur_s, max_chars=max_chars, max_cps=max_cps, min_dur=min_dur)
+        budgets[i] = b
+        if b > 0:
+            numbered_lines.append(f"{i}: [max={b}ch] {txt}")
+
+    if not numbered_lines:
+        return raw_lines, timed, prompt_lines, {}, 0, used_native
+
     user_prompt = (
         f"Artist: {artist or 'Unknown'}\nTitle: {title or lrc_path.stem}"
-        f"\n\nLRC lines ({len(prompt_lines)} total):\n{numbered}"
+        f"\n\nEligible non-English lines ({len(numbered_lines)} of {len(prompt_lines)}):\n"
+        + "\n".join(numbered_lines)
     )
 
     resp = _ollama_json(
@@ -416,8 +636,7 @@ def translate_one(
     if not isinstance(raw_trans, list):
         return raw_lines, timed, prompt_lines, {}, 0, used_native
 
-    has_cjk_song = any(_HANGUL_RE.search(pl["text"]) or lyrics.is_japanese(pl["text"]) for pl in prompt_lines)
-    accepted: dict[int, str] = {}
+    candidates: dict[int, str] = {}
     rejected = 0
     for item in raw_trans:
         if not isinstance(item, dict):
@@ -428,7 +647,7 @@ def translate_one(
         if not isinstance(idx, int) or idx < 0 or idx >= len(prompt_lines) or not isinstance(en, str):
             rejected += 1
             continue
-        if has_cjk_song and prompt_lines[idx]["text"].strip().isascii():
+        if budgets.get(idx, 0) <= 0:
             continue
         if _HANGUL_RE.search(en) or lyrics.is_japanese(en):
             rejected += 1
@@ -437,9 +656,40 @@ def translate_one(
         if not clean_en or _ANY_TS_RE.search(clean_en) or "\n" in clean_en or "\r" in clean_en:
             rejected += 1
             continue
-        if clean_en.lower() == prompt_lines[idx]["text"].strip().lower():
+        orig_txt = prompt_lines[idx]["text"]
+        if _is_filler_or_vocalization(clean_en) or _is_near_english_rephrase(orig_txt, clean_en):
             continue
-        accepted[idx] = clean_en
+        candidates[idx] = clean_en
+
+    over_budget = {idx: txt for idx, txt in candidates.items() if len(txt) > budgets[idx]}
+    if over_budget:
+        shortened = _condense_over_budget(host, model, over_budget, prompt_lines, budgets)
+        for idx, new_txt in shortened.items():
+            if (
+                new_txt
+                and not _HANGUL_RE.search(new_txt)
+                and not lyrics.is_japanese(new_txt)
+                and not _ANY_TS_RE.search(new_txt)
+                and "\n" not in new_txt
+                and "\r" not in new_txt
+            ):
+                candidates[idx] = new_txt
+
+    accepted: dict[int, str] = {}
+    for idx, txt in candidates.items():
+        budget = budgets.get(idx, 0)
+        dur_s = max(0.01, float(prompt_lines[idx].get("dur", 5.0)))
+        if (
+            budget <= 0
+            or len(txt) > budget
+            or len(txt) > max_chars
+            or (len(txt) / dur_s) > (max_cps + 0.5)
+            or _is_filler_or_vocalization(txt)
+            or _is_near_english_rephrase(prompt_lines[idx]["text"], txt)
+        ):
+            rejected += 1
+            continue
+        accepted[idx] = txt
     return raw_lines, timed, prompt_lines, accepted, rejected, used_native
 
 
@@ -449,12 +699,18 @@ def main() -> None:
     ap.add_argument("--imported", action="store_true", help="include imported song ASR LRCs")
     ap.add_argument("--keys", nargs="+", help="specific LRC stem key(s) to process")
     ap.add_argument("--host", help="Ollama base URL (default: config -> localhost -> LAN)")
-    ap.add_argument("--model", help="Ollama model name (default: qwen3.5-abliterated:9b-Claude)")
+    ap.add_argument("--model", help="Ollama model name (default: qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M)")
     ap.add_argument("--limit", type=int, default=0, help="max files to inspect")
     ap.add_argument("--from-cache", action="store_true",
                     help="allow using cached native ASR lines even if .lrc timestamps differ")
     ap.add_argument("--translate-en", action="store_true",
                     help="preview concise English translations (with --apply, writes <key>.en.lrc sidecar)")
+    ap.add_argument("--max-chars", type=int, default=TRANS_HARD_MAX_CHARS,
+                    help=f"maximum characters per .en.lrc cue (default {TRANS_HARD_MAX_CHARS})")
+    ap.add_argument("--max-cps", type=float, default=TRANS_MAX_CPS,
+                    help=f"maximum characters/second per .en.lrc cue (default {TRANS_MAX_CPS})")
+    ap.add_argument("--min-dur", type=float, default=TRANS_MIN_DUR_SEC,
+                    help=f"minimum cue duration in seconds for .en.lrc translation (default {TRANS_MIN_DUR_SEC})")
     ap.add_argument("--dry-run", action="store_true", help="preview without writing (default)")
     ap.add_argument("--apply", action="store_true", help="back up and write approved files cleanly")
     args = ap.parse_args()
@@ -545,6 +801,7 @@ def main() -> None:
                 raw_lines, timed, prompt_lines, trans, rejected, used_native = translate_one(
                     host, model, p, ar or "", ti or "",
                     meta_entry=cat_entry, ost_cache=ost_cache, force_cache=args.from_cache,
+                    max_chars=args.max_chars, max_cps=args.max_cps, min_dur=args.min_dur,
                 )
             except Exception as e:  # noqa: BLE001
                 log(f"ERROR {k}: {e}")
