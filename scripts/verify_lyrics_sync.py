@@ -55,8 +55,7 @@ def _pick_verified_online(
     min_shift: float,
 ) -> tuple[list[dict], str, str, dict] | None:
     """Try online candidates against audio probe; return first verified (lines, verdict, by, ev)."""
-    cands = lyrics._fetch_online_candidates(artist, title, duration)
-    for raw_lrc, _cdur, _tname in cands:
+    for raw_lrc, _cdur, _tname in lyrics.iter_online_candidates(artist, title, duration):
         cand_lines = parse_lrc_lines(raw_lrc)
         if not cand_lines:
             continue
@@ -161,93 +160,141 @@ def run_audit(
     stale_offsets: list[str] = []
     rows_md: list[str] = []
 
-    for idx, r in enumerate(recs, 1):
-        uid = r["uid"]
-        folder = r["folder"]
-        m = r["meta"]
-        start_off = float(m.get("startSongOffset") or 0.0)
-        lrc_p = r["lrc_path"]
-        raw_lrc = lrc_p.read_text(encoding="utf-8", errors="replace")
-        cached_lines = parse_lrc_lines(raw_lrc)
-        ti, ar = read_lrc_tags(raw_lrc)
-        def_ar, def_ti = lyrics._artist_title(m)
-        ti = ti or def_ti
-        ar = ar or def_ar
-        by_tag = _read_by_tag(raw_lrc)
-        is_asr = ("asr" in by_tag.lower() or "whisper" in by_tag.lower())
+    with lyrics.worker_session():
+        for idx, r in enumerate(recs, 1):
+            uid = r["uid"]
+            folder = r["folder"]
+            m = r["meta"]
+            start_off = float(m.get("startSongOffset") or 0.0)
+            lrc_p = r["lrc_path"]
+            raw_lrc = lrc_p.read_text(encoding="utf-8", errors="replace")
+            cached_lines = parse_lrc_lines(raw_lrc)
+            ti, ar = read_lrc_tags(raw_lrc)
+            def_ar, def_ti = lyrics._artist_title(m)
+            ti = ti or def_ti
+            ar = ar or def_ar
+            by_tag = _read_by_tag(raw_lrc)
+            is_asr = ("asr" in by_tag.lower() or "whisper" in by_tag.lower())
 
-        pr = probes.get(uid) or {}
-        if pr.get("error"):
-            verdict_counts["PROBE_ERROR"] += 1
-            rows_md.append(f"| {uid} | {folder} | {start_off:.3f} | PROBE_ERROR | — | {pr['error']} |")
-            continue
+            pr = probes.get(uid) or {}
+            if pr.get("error"):
+                verdict_counts["PROBE_ERROR"] += 1
+                rows_md.append(f"| {uid} | {folder} | {start_off:.3f} | PROBE_ERROR | — | {pr['error']} |")
+                continue
 
-        ev = sync_verify.evaluate_sync(pr, cached_lines, min_shift=min_shift)
-        verdict = ev["verdict"]
-        if is_asr and verdict == "SHIFTED" and start_off >= 0.3 and abs(ev["shift_s"] + start_off) <= 1.2:
-            verdict = "ASR_OFFSET"
-        verdict_counts[verdict] += 1
+            ev = sync_verify.evaluate_sync(pr, cached_lines, min_shift=min_shift)
+            verdict = ev["verdict"]
+            if is_asr and verdict == "SHIFTED" and start_off >= 0.3 and abs(ev["shift_s"] + start_off) <= 1.2:
+                verdict = "ASR_OFFSET"
+            verdict_counts[verdict] += 1
 
-        off_note = _offset_note(out_dir, uid)
-        action = "-"
+            off_note = _offset_note(out_dir, uid)
+            action = "-"
 
-        if apply and verdict in ("ASR_OFFSET", "SHIFTED", "WRONG_SONG", "DRIFT"):
-            if gamestate.is_game_running():
-                log("Warning: Dead as Disco launched during repair; stopping cleanly.")
-                rows_md.append(f"| {uid} | {folder} | {start_off:.3f} | ABORTED | — | game launched |")
-                break
+            if apply and verdict in ("ASR_OFFSET", "SHIFTED", "WRONG_SONG", "DRIFT"):
+                if gamestate.is_game_running():
+                    log("Warning: Dead as Disco launched during repair; stopping cleanly.")
+                    rows_md.append(f"| {uid} | {folder} | {start_off:.3f} | ABORTED | — | game launched |")
+                    break
 
-            txt_p = out_dir / f"{uid}.txt"
-            words_p = out_dir / f"{uid}.words.json"
+                txt_p = out_dir / f"{uid}.txt"
+                words_p = out_dir / f"{uid}.words.json"
 
-            if verdict == "ASR_OFFSET":
-                shifted = sync_verify.shift_lrc_lines(cached_lines, -start_off)
-                post = sync_verify.evaluate_sync(pr, shifted, min_shift=min_shift)
-                if post["verdict"] in ("OK", "UNVERIFIABLE") or abs(post["shift_s"]) < abs(ev["shift_s"]):
-                    lyrics._backup_existing(lrc_p)
-                    write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, shifted, by_tag or lyrics.BY_TAG))
-                    if words_p.exists():
-                        try:
-                            warr = json.loads(words_p.read_text(encoding="utf-8", errors="replace"))
-                            if isinstance(warr, list):
-                                lyrics._backup_existing(words_p)
-                                for w in warr:
-                                    w["start"] = max(0.0, round(float(w["start"]) - start_off, 3))
-                                    w["end"] = max(0.0, round(float(w["end"]) - start_off, 3))
-                                write_no_bom(words_p, json.dumps(warr, ensure_ascii=False, indent=2))
-                        except Exception:  # noqa: BLE001
-                            pass
-                    action = f"SHIFTED_ASR({-start_off:+.2f}s -> {post['verdict']})"
-                    action_counts["FIXED_ASR_OFFSET"] += 1
-                    if off_note:
-                        stale_offsets.append(f"{uid} ({folder}){off_note}")
-                else:
-                    action = f"SKIP_VERIFY_FAIL({post['verdict']} {post['shift_s']:+.2f}s)"
-                    action_counts["SKIP_VERIFY_FAIL"] += 1
+                if verdict == "ASR_OFFSET":
+                    shifted = sync_verify.shift_lrc_lines(cached_lines, -start_off)
+                    post = sync_verify.evaluate_sync(pr, shifted, min_shift=min_shift)
+                    if post["verdict"] in ("OK", "UNVERIFIABLE") or abs(post["shift_s"]) < abs(ev["shift_s"]):
+                        lyrics._backup_existing(lrc_p)
+                        write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, shifted, by_tag or lyrics.BY_TAG))
+                        if words_p.exists():
+                            try:
+                                warr = json.loads(words_p.read_text(encoding="utf-8", errors="replace"))
+                                if isinstance(warr, list):
+                                    lyrics._backup_existing(words_p)
+                                    for w in warr:
+                                        w["start"] = max(0.0, round(float(w["start"]) - start_off, 3))
+                                        w["end"] = max(0.0, round(float(w["end"]) - start_off, 3))
+                                    write_no_bom(words_p, json.dumps(warr, ensure_ascii=False, indent=2))
+                            except Exception:  # noqa: BLE001
+                                pass
+                        action = f"SHIFTED_ASR({-start_off:+.2f}s -> {post['verdict']})"
+                        action_counts["FIXED_ASR_OFFSET"] += 1
+                        if off_note:
+                            stale_offsets.append(f"{uid} ({folder}){off_note}")
+                    else:
+                        action = f"SKIP_VERIFY_FAIL({post['verdict']} {post['shift_s']:+.2f}s)"
+                        action_counts["SKIP_VERIFY_FAIL"] += 1
 
-            elif verdict == "SHIFTED":
-                picked = None
-                if ev["clamped_zeros"] >= 2:
+                elif verdict == "SHIFTED":
+                    picked = None
+                    if ev["clamped_zeros"] >= 2:
+                        picked = _pick_verified_online(ar, ti, float(pr.get("duration") or 0.0), pr, min_shift)
+                    if picked is not None:
+                        new_lines, p_verdict, new_by, p_ev = picked
+                        new_lines = _apply_transliterate(new_lines, eff_transliterate)
+                        lyrics._backup_existing(lrc_p)
+                        if txt_p.exists():
+                            lyrics._backup_existing(txt_p)
+                        write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, new_lines, new_by))
+                        write_no_bom(txt_p, "\n".join(ln["text"] for ln in new_lines) + "\n")
+                        action = f"REPLACED_UNCLAMPED({p_verdict} {p_ev['shift_s']:+.2f}s)"
+                        action_counts["REPLACED_UNCLAMPED"] += 1
+                        if off_note:
+                            stale_offsets.append(f"{uid} ({folder}){off_note}")
+                    elif ev["clamped_zeros"] >= 3:
+                        # Unfixably clamped online file; escalate to ASR
+                        if skip_asr_regen:
+                            deferred_asr.append(uid)
+                            action = "DEFERRED_ASR(clamped)"
+                            action_counts["DEFERRED_ASR"] += 1
+                        else:
+                            gres = lyrics.generate(
+                                folder, reference="auto", timing="auto", verify_sync=False,
+                                allow_running=True, transliterate=eff_transliterate, asr_only=True, probe=pr,
+                            )
+                            action = "MISS_ASR" if gres.get("instrumental") else f"REGEN_ASR({gres.get('lines')}L)"
+                            action_counts["REGEN_ASR"] += 1
+                            if off_note:
+                                stale_offsets.append(f"{uid} ({folder}){off_note}")
+                    else:
+                        shifted = sync_verify.shift_lrc_lines(cached_lines, ev["shift_s"])
+                        post = sync_verify.evaluate_sync(pr, shifted, min_shift=min_shift)
+                        if post["verdict"] in ("OK", "UNVERIFIABLE") or abs(post["shift_s"]) < abs(ev["shift_s"]):
+                            new_by = (
+                                f"dadtool ASR (audio-aligned {ev['shift_s']:+.2f}s)"
+                                if is_asr
+                                else f"dadtool (online synced LRC, audio-aligned {ev['shift_s']:+.2f}s)"
+                            )
+                            lyrics._backup_existing(lrc_p)
+                            write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, shifted, new_by))
+                            action = f"ALIGNED({ev['shift_s']:+.2f}s -> {post['verdict']})"
+                            action_counts["FIXED_SHIFTED"] += 1
+                            if off_note:
+                                stale_offsets.append(f"{uid} ({folder}){off_note}")
+                        else:
+                            action = f"SKIP_VERIFY_FAIL({post['verdict']} {post['shift_s']:+.2f}s)"
+                            action_counts["SKIP_VERIFY_FAIL"] += 1
+
+                elif verdict in ("WRONG_SONG", "DRIFT"):
                     picked = _pick_verified_online(ar, ti, float(pr.get("duration") or 0.0), pr, min_shift)
-                if picked is not None:
-                    new_lines, p_verdict, new_by, p_ev = picked
-                    new_lines = _apply_transliterate(new_lines, eff_transliterate)
-                    lyrics._backup_existing(lrc_p)
-                    if txt_p.exists():
-                        lyrics._backup_existing(txt_p)
-                    write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, new_lines, new_by))
-                    write_no_bom(txt_p, "\n".join(ln["text"] for ln in new_lines) + "\n")
-                    action = f"REPLACED_UNCLAMPED({p_verdict} {p_ev['shift_s']:+.2f}s)"
-                    action_counts["REPLACED_UNCLAMPED"] += 1
-                    if off_note:
-                        stale_offsets.append(f"{uid} ({folder}){off_note}")
-                elif ev["clamped_zeros"] >= 3:
-                    # Unfixably clamped online file; escalate to ASR
-                    if skip_asr_regen:
+                    if picked is not None:
+                        new_lines, p_verdict, new_by, p_ev = picked
+                        new_lines = _apply_transliterate(new_lines, eff_transliterate)
+                        lyrics._backup_existing(lrc_p)
+                        if txt_p.exists():
+                            lyrics._backup_existing(txt_p)
+                        write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, new_lines, new_by))
+                        write_no_bom(txt_p, "\n".join(ln["text"] for ln in new_lines) + "\n")
+                        action = f"SWAPPED_ONLINE({p_verdict} {p_ev['shift_s']:+.2f}s)"
+                        action_counts["SWAPPED_ONLINE"] += 1
+                        if off_note:
+                            stale_offsets.append(f"{uid} ({folder}){off_note}")
+                    elif skip_asr_regen:
                         deferred_asr.append(uid)
-                        action = "DEFERRED_ASR(clamped)"
+                        action = f"DEFERRED_ASR({verdict})"
                         action_counts["DEFERRED_ASR"] += 1
                     else:
+                        log(f"  [{idx}/{len(recs)}] running large-v3 ASR regeneration for {uid} ({folder[:44]})...")
                         gres = lyrics.generate(
                             folder, reference="auto", timing="auto", verify_sync=False,
                             allow_running=True, transliterate=eff_transliterate, asr_only=True, probe=pr,
@@ -256,58 +303,11 @@ def run_audit(
                         action_counts["REGEN_ASR"] += 1
                         if off_note:
                             stale_offsets.append(f"{uid} ({folder}){off_note}")
-                else:
-                    shifted = sync_verify.shift_lrc_lines(cached_lines, ev["shift_s"])
-                    post = sync_verify.evaluate_sync(pr, shifted, min_shift=min_shift)
-                    if post["verdict"] in ("OK", "UNVERIFIABLE") or abs(post["shift_s"]) < abs(ev["shift_s"]):
-                        new_by = (
-                            f"dadtool ASR (audio-aligned {ev['shift_s']:+.2f}s)"
-                            if is_asr
-                            else f"dadtool (online synced LRC, audio-aligned {ev['shift_s']:+.2f}s)"
-                        )
-                        lyrics._backup_existing(lrc_p)
-                        write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, shifted, new_by))
-                        action = f"ALIGNED({ev['shift_s']:+.2f}s -> {post['verdict']})"
-                        action_counts["FIXED_SHIFTED"] += 1
-                        if off_note:
-                            stale_offsets.append(f"{uid} ({folder}){off_note}")
-                    else:
-                        action = f"SKIP_VERIFY_FAIL({post['verdict']} {post['shift_s']:+.2f}s)"
-                        action_counts["SKIP_VERIFY_FAIL"] += 1
 
-            elif verdict in ("WRONG_SONG", "DRIFT"):
-                picked = _pick_verified_online(ar, ti, float(pr.get("duration") or 0.0), pr, min_shift)
-                if picked is not None:
-                    new_lines, p_verdict, new_by, p_ev = picked
-                    new_lines = _apply_transliterate(new_lines, eff_transliterate)
-                    lyrics._backup_existing(lrc_p)
-                    if txt_p.exists():
-                        lyrics._backup_existing(txt_p)
-                    write_no_bom(lrc_p, lyrics._format_lrc(ti, ar, new_lines, new_by))
-                    write_no_bom(txt_p, "\n".join(ln["text"] for ln in new_lines) + "\n")
-                    action = f"SWAPPED_ONLINE({p_verdict} {p_ev['shift_s']:+.2f}s)"
-                    action_counts["SWAPPED_ONLINE"] += 1
-                    if off_note:
-                        stale_offsets.append(f"{uid} ({folder}){off_note}")
-                elif skip_asr_regen:
-                    deferred_asr.append(uid)
-                    action = f"DEFERRED_ASR({verdict})"
-                    action_counts["DEFERRED_ASR"] += 1
-                else:
-                    log(f"  [{idx}/{len(recs)}] running large-v3 ASR regeneration for {uid} ({folder[:44]})...")
-                    gres = lyrics.generate(
-                        folder, reference="auto", timing="auto", verify_sync=False,
-                        allow_running=True, transliterate=eff_transliterate, asr_only=True, probe=pr,
-                    )
-                    action = "MISS_ASR" if gres.get("instrumental") else f"REGEN_ASR({gres.get('lines')}L)"
-                    action_counts["REGEN_ASR"] += 1
-                    if off_note:
-                        stale_offsets.append(f"{uid} ({folder}){off_note}")
-
-        print(f"[{idx:3d}/{len(recs)}] {verdict:12s} dt={ev['shift_s']:+6.2f}s n={ev['matched']:2d} {uid:12s} | {folder[:44]} | {action}{off_note}")
-        rows_md.append(
-            f"| {uid} | {folder} | {start_off:.3f} | {verdict} | {ev['shift_s']:+.2f}s | {ev['reason']}{off_note} | {action} |"
-        )
+            print(f"[{idx:3d}/{len(recs)}] {verdict:12s} dt={ev['shift_s']:+6.2f}s n={ev['matched']:2d} {uid:12s} | {folder[:44]} | {action}{off_note}")
+            rows_md.append(
+                f"| {uid} | {folder} | {start_off:.3f} | {verdict} | {ev['shift_s']:+.2f}s | {ev['reason']}{off_note} | {action} |"
+            )
 
     rep_p = Path(report)
     if not rep_p.is_absolute():

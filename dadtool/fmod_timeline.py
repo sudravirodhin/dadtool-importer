@@ -94,6 +94,30 @@ def _is_explicit_vocal_name(name: str) -> bool:
     )
 
 
+def _iter_riff_locations(f, start: int = 0, end: int | None = None):
+    """Stream ``(cid, payload_offset, payload_size)`` across RIFF/LIST chunks without reading leaf payloads."""
+    if end is None:
+        f.seek(0, 2)
+        end = f.tell()
+    pos = start
+    while pos + 8 <= end:
+        f.seek(pos)
+        hdr = f.read(8)
+        if len(hdr) < 8:
+            break
+        cid = hdr[:4].decode("ascii", "replace")
+        size = struct.unpack_from("<I", hdr, 4)[0]
+        ps = pos + 8
+        pe = min(end, ps + size)
+        if cid in ("RIFF", "LIST") and ps + 4 <= pe:
+            f.seek(ps)
+            _ftype = f.read(4)
+            yield from _iter_riff_locations(f, ps + 4, pe)
+        else:
+            yield (cid, ps, pe - ps)
+        pos = ps + size + (size % 2)
+
+
 def _parse_riff(data: bytes, start: int = 0, end: int | None = None) -> list[tuple]:
     if end is None:
         end = len(data)
@@ -140,12 +164,15 @@ def _sguid_to_fsb_map(bank_stem: str, banks_dir: Path) -> dict[str, int]:
         if not p.exists():
             continue
         try:
-            tree = _parse_riff(p.read_bytes())
+            with open(p, "rb") as f:
+                for cid, ps, plen in _iter_riff_locations(f):
+                    if cid == "WAV " and plen >= 24:
+                        f.seek(ps)
+                        wav = f.read(24)
+                        if len(wav) >= 24:
+                            mapping[wav[:16].hex()] = struct.unpack_from("<H", wav, 22)[0]
         except Exception:  # noqa: BLE001
             continue
-        for wav in _find_chunks(tree, "WAV "):
-            if len(wav) >= 24:
-                mapping[wav[:16].hex()] = struct.unpack_from("<H", wav, 22)[0]
     return mapping
 
 
@@ -220,6 +247,7 @@ def resolve_bank_stem(
     *,
     fmod_event: str | None = None,
     samples_index: list[tuple[Path, list[tuple[int, str, float]]]] | None = None,
+    samples_index_fn=None,
 ) -> str | None:
     """Resolve the FMOD bank stem (without ``.bank``) owning ``key``, if paired banks exist."""
     if not key.startswith("PS_") or key in _EXCLUDED_KEYS:
@@ -247,16 +275,18 @@ def resolve_bank_stem(
             return stem
 
     core = _key_core_tokens(key)
-    if core and len(core) >= 4 and samples_index:
-        is_ed = key.startswith("PS_ED_")
-        for bp, samples in samples_index:
-            if not is_ed and bp.name.startswith("MX_ED_"):
-                continue
-            stem = bp.name[:-len(".streams.bank")] if bp.name.endswith(".streams.bank") else bp.stem
-            if not _has_pair(stem):
-                continue
-            if any(core in _norm_tokens(s[1]) and not _is_non_vocal_name(s[1]) for s in samples):
-                return stem
+    if core and len(core) >= 4:
+        idx_list = samples_index if samples_index is not None else (samples_index_fn() if samples_index_fn is not None else None)
+        if idx_list:
+            is_ed = key.startswith("PS_ED_")
+            for bp, samples in idx_list:
+                if not is_ed and bp.name.startswith("MX_ED_"):
+                    continue
+                stem = bp.name[:-len(".streams.bank")] if bp.name.endswith(".streams.bank") else bp.stem
+                if not _has_pair(stem):
+                    continue
+                if any(core in _norm_tokens(s[1]) and not _is_non_vocal_name(s[1]) for s in samples):
+                    return stem
     return None
 
 

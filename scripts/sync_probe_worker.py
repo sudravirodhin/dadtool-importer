@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-for _s in (sys.stdout, sys.stderr):
+for _s in (sys.stdin, sys.stdout, sys.stderr):
     try:
         _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
@@ -199,45 +199,69 @@ def main() -> None:
     ap.add_argument("--start-offset", type=float, default=0.0)
     ap.add_argument("--end-offset", type=float, default=0.0)
     ap.add_argument("--batch", help="JSONL file of jobs, or '-' for stdin")
+    ap.add_argument("--serve", action="store_true", help="Stream JSONL probe jobs from stdin to stdout")
     ap.add_argument("--model", default="small")
     ap.add_argument("--models-dir", default=None)
     ap.add_argument("--threads", type=int, default=0)
     args = ap.parse_args()
 
-    if not args.audio and not args.batch:
-        ap.error("Specify either --audio or --batch")
+    if not args.audio and not args.batch and not args.serve:
+        ap.error("Specify --audio, --batch, or --serve")
 
     threads = args.threads or min(12, max(4, (os.cpu_count() or 8) // 2))
-    with contextlib.redirect_stdout(sys.stderr):
-        model = _load_model(args.model, args.models_dir, threads)
+    real_stdout = sys.stdout
+    model = None
+
+    def _get_model():
+        nonlocal model
+        if model is None:
+            model = _load_model(args.model, args.models_dir, threads)
+        return model
 
     if args.audio:
         with contextlib.redirect_stdout(sys.stderr):
-            res = probe_audio(model, args.audio, start_off=args.start_offset, end_off=args.end_offset)
-        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+            res = probe_audio(
+                _get_model(),
+                args.audio,
+                start_off=args.start_offset,
+                end_off=args.end_offset,
+            )
+        real_stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+        real_stdout.flush()
         return
 
-    lines_iter = sys.stdin if args.batch == "-" else Path(args.batch).read_text(encoding="utf-8-sig").splitlines()
-    for raw in lines_iter:
-        raw = raw.strip()
-        if not raw:
-            continue
-        job = json.loads(raw)
-        jid = job["id"]
-        try:
-            with contextlib.redirect_stdout(sys.stderr):
+    def _iter_stdin():
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            yield raw
+
+    lines_iter = (
+        _iter_stdin()
+        if (args.serve or args.batch == "-")
+        else Path(args.batch).read_text(encoding="utf-8-sig").splitlines()
+    )
+    with contextlib.redirect_stdout(sys.stderr):
+        for raw in lines_iter:
+            raw = raw.strip()
+            if not raw:
+                continue
+            jid = None
+            try:
+                job = json.loads(raw)
+                jid = job.get("id")
                 res = probe_audio(
-                    model,
+                    _get_model(),
                     job["audio"],
                     start_off=float(job.get("start_off") or 0.0),
                     end_off=float(job.get("end_off") or 0.0),
                 )
-            out_obj = {"id": jid, **res}
-        except Exception as ex:  # noqa: BLE001
-            out_obj = {"id": jid, "error": str(ex)}
-        sys.stdout.write(json.dumps(out_obj, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+                out_obj = {"id": jid, **res} if jid is not None else res
+            except Exception as ex:  # noqa: BLE001
+                out_obj = {"id": jid, "error": str(ex)} if jid is not None else {"error": str(ex)}
+            real_stdout.write(json.dumps(out_obj, ensure_ascii=False) + "\n")
+            real_stdout.flush()
 
 
 if __name__ == "__main__":

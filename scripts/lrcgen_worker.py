@@ -36,9 +36,9 @@ from dadtool.lrc_common import (
     split_long_lines,
 )
 
-for _s in (sys.stdout, sys.stderr):
+for _s in (sys.stdin, sys.stdout, sys.stderr):
     try:
-        _s.reconfigure(encoding="utf-8")
+        _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 
@@ -288,9 +288,152 @@ def reconcile(lines, ref_lines):
     return lines, corrected
 
 
+def _process_job(
+    audio_path: str,
+    title: str,
+    artist: str,
+    reference: str,
+    *,
+    asr_only: bool,
+    min_lines: int,
+    stem_chunk: str,
+    get_model,
+) -> dict:
+    """Decode audio, optionally try online synced lyrics, else run Whisper ASR."""
+    from collections import Counter
+    import math
+    import numpy as np
+    from faster_whisper.audio import decode_audio
+
+    audio = decode_audio(audio_path, sampling_rate=16000)   # PyAV decode, no ffmpeg CLI
+    dur = len(audio) / 16000.0
+
+    # Online-first: if a real SYNCED LRC exists, use it (real words) and skip ASR entirely.
+    # dadtool trim-corrects the timing. Falls through to ASR when nothing usable is found.
+    if reference != "off" and not asr_only:
+        synced_lines, synced_ok, synced_dur = fetch_synced(artist, title, dur)
+        if synced_ok:
+            return {
+                "language": None, "language_prob": 0.0, "duration": round(dur, 2),
+                "online_duration": round(float(synced_dur or 0.0), 2), "instrumental": False,
+                "lines": synced_lines, "words": [],
+                "transcript": "\n".join(l["text"] for l in synced_lines),
+                "reconciled": True, "corrected": 0, "kept": len(synced_lines),
+                "dropped": 0, "segments": 0, "source": "online",
+            }
+
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if 0.01 <= peak < 0.85:
+        gain = 0.95 / peak
+        audio = (audio * gain).astype(np.float32, copy=False)
+        log(f"[audio] peak-normalized {peak:.3f} -> 0.95 (+{20.0 * math.log10(gain):.1f} dB)")
+    islands, deep_silence_sec = _detect_active_islands(audio, sr=16000)
+    use_chunks = (stem_chunk == "on") or (stem_chunk == "auto" and deep_silence_sec >= 8.0 and dur >= 20.0)
+    model = get_model(dur)
+
+    lines, words, transcript, dropped = [], [], [], 0
+    total_segs = 0
+    best_lang, best_prob, best_kept = None, 0.0, -1
+
+    def _collect_segments(segs_iter, offset_s: float = 0.0) -> int:
+        nonlocal dropped, total_segs
+        kept_here = 0
+        for s in segs_iter:
+            total_segs += 1
+            txt = _clean_line((s.text or "").strip())
+            if not txt:
+                continue
+            transcript.append(txt)
+            if is_hallucination(txt):
+                dropped += 1
+                continue
+            lines.append({"t": round(float(s.start) + offset_s, 2), "text": txt})
+            kept_here += 1
+            for w in (s.words or []):
+                ww = (w.word or "").strip()
+                if ww:
+                    words.append({"start": round(float(w.start) + offset_s, 3),
+                                  "end": round(float(w.end) + offset_s, 3),
+                                  "word": ww, "prob": round(float(w.probability), 3)})
+        return kept_here
+
+    if use_chunks:
+        active_sec = sum(iend - istart for istart, iend in islands)
+        log(f"[stem-chunk] {len(islands)} active island(s) ({active_sec:.1f}s/{dur:.1f}s active, {deep_silence_sec:.1f}s <-55dB)")
+        for istart, iend in islands:
+            chunk = audio[int(istart * 16000):int(iend * 16000)]
+            segments, info = model.transcribe(
+                chunk, language=None, beam_size=5, vad_filter=False,
+                word_timestamps=True, condition_on_previous_text=False,
+                no_speech_threshold=0.8,
+            )
+            segs_list = list(segments)
+            kept_here = _collect_segments(segs_list, istart)
+            if kept_here > best_kept or (kept_here == best_kept and info.language_probability > best_prob):
+                best_lang = info.language
+                best_prob = float(info.language_probability)
+                best_kept = kept_here
+        log(f"[asr] chunked lang={best_lang} p={best_prob:.2f}, {total_segs} segments across {len(islands)} islands")
+    else:
+        segments, info = model.transcribe(
+            audio, language=None, beam_size=5, vad_filter=False,
+            word_timestamps=True, condition_on_previous_text=False,
+        )
+        segs_list = list(segments)   # generator -> list (transcription happens here)
+        best_lang = info.language
+        best_prob = float(info.language_probability)
+        log(f"[asr] language={best_lang} p={best_prob:.2f}, {len(segs_list)} segments")
+        _collect_segments(segs_list, 0.0)
+
+    # Keep dominant script plus legitimate bilingual secondary scripts (Latin/CJK),
+    # while still dropping stray single-line hallucinations in unrelated scripts.
+    scr = [x for x in (_line_script(l["text"]) for l in lines) if x]
+    if scr:
+        counts = Counter(scr)
+        dom = counts.most_common(1)[0][0]
+        total = len(scr)
+        keep_scripts = {dom}
+        for sc in ("latin", "cjk"):
+            if counts[sc] >= 2 and (sc == "latin" or counts[sc] >= 4 or (counts[sc] / total) >= 0.10):
+                keep_scripts.add(sc)
+        before = len(lines)
+        lines = [l for l in lines if (_line_script(l["text"]) or dom) in keep_scripts]
+        dropped += before - len(lines)
+
+    lines = split_long_lines(lines, words)
+
+    instrumental = len(lines) < min_lines
+    corrected, reconciled = 0, False
+    if not instrumental and reference != "off":
+        if reference == "auto":
+            ref = fetch_reference(artist, title)
+        elif " - " in reference:
+            ar, ti = reference.split(" - ", 1)
+            ref = fetch_reference(ar, ti)
+        else:
+            ref = fetch_reference(artist, reference)
+        lines, corrected = reconcile(lines, ref)
+        reconciled = bool(ref)
+
+    result = {
+        "language": best_lang, "language_prob": round(float(best_prob), 3),
+        "duration": round(dur, 2), "instrumental": instrumental,
+        "lines": lines, "words": words, "transcript": "\n".join(transcript),
+        "reconciled": reconciled, "corrected": corrected,
+        "kept": len(lines), "dropped": dropped, "segments": total_segs,
+        "source": "asr",
+    }
+    log(f"[asr] kept {len(lines)} lines, dropped {dropped} hallucination(s), "
+        f"corrected {corrected}; instrumental={instrumental}")
+    return result
+
+
 def main():
+    import os
+
     ap = argparse.ArgumentParser()
-    ap.add_argument("--audio", required=True)
+    ap.add_argument("--audio", default=None)
+    ap.add_argument("--serve", action="store_true", help="Stream JSONL jobs from stdin to stdout")
     ap.add_argument("--title", default="")
     ap.add_argument("--artist", default="")
     ap.add_argument("--reference", default="auto")     # auto | off | "Artist - Title" query
@@ -303,144 +446,63 @@ def main():
                     help="chunk active audio islands on mostly-silent isolated vocal stems")
     a = ap.parse_args()
 
-    with contextlib.redirect_stdout(sys.stderr):
-        from faster_whisper.audio import decode_audio
+    if not a.serve and not a.audio:
+        ap.error("Specify --audio or --serve")
 
-        audio = decode_audio(a.audio, sampling_rate=16000)   # PyAV decode, no ffmpeg CLI
-        dur = len(audio) / 16000.0
+    threads = a.threads or (os.cpu_count() or 8)
+    loaded_model = None
 
-    # Online-first: if a real SYNCED LRC exists, use it (real words) and skip ASR entirely.
-    # dadtool trim-corrects the timing. Falls through to ASR when nothing usable is found.
-    if a.reference != "off" and not a.asr_only:
-        with contextlib.redirect_stdout(sys.stderr):
-            synced_lines, synced_ok, synced_dur = fetch_synced(a.artist, a.title, dur)
-        if synced_ok:
-            result = {
-                "language": None, "language_prob": 0.0, "duration": round(dur, 2),
-                "online_duration": round(float(synced_dur or 0.0), 2), "instrumental": False,
-                "lines": synced_lines, "words": [],
-                "transcript": "\n".join(l["text"] for l in synced_lines),
-                "reconciled": True, "corrected": 0, "kept": len(synced_lines),
-                "dropped": 0, "segments": 0, "source": "online",
-            }
-            sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    def _get_model(dur: float):
+        nonlocal loaded_model
+        if loaded_model is None:
+            from faster_whisper import WhisperModel
+
+            log(f"[audio] {dur:.1f}s decoded; loading {a.model} (int8/cpu, {threads} threads)")
+            loaded_model = WhisperModel(
+                a.model, device="cpu", compute_type="int8",
+                download_root=a.models_dir, cpu_threads=threads,
+            )
+        return loaded_model
+
+    real_stdout = sys.stdout
+    with contextlib.redirect_stdout(sys.stderr):  # keep C++/model chatter off real stdout
+        if not a.serve:
+            result = _process_job(
+                a.audio, a.title, a.artist, a.reference,
+                asr_only=a.asr_only, min_lines=a.min_lines, stem_chunk=a.stem_chunk,
+                get_model=_get_model,
+            )
+            real_stdout.write(json.dumps(result, ensure_ascii=False))
+            real_stdout.flush()
             return
 
-    with contextlib.redirect_stdout(sys.stderr):  # keep C++/model chatter off real stdout
-        from collections import Counter
-        import math
-        import os
-
-        import numpy as np
-        from faster_whisper import WhisperModel
-        threads = a.threads or (os.cpu_count() or 8)
-        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
-        if 0.01 <= peak < 0.85:
-            gain = 0.95 / peak
-            audio = (audio * gain).astype(np.float32, copy=False)
-            log(f"[audio] peak-normalized {peak:.3f} -> 0.95 (+{20.0 * math.log10(gain):.1f} dB)")
-        islands, deep_silence_sec = _detect_active_islands(audio, sr=16000)
-        use_chunks = (a.stem_chunk == "on") or (a.stem_chunk == "auto" and deep_silence_sec >= 8.0 and dur >= 20.0)
-        log(f"[audio] {dur:.1f}s decoded; loading {a.model} (int8/cpu, {threads} threads)")
-        model = WhisperModel(a.model, device="cpu", compute_type="int8",
-                             download_root=a.models_dir, cpu_threads=threads)
-
-        lines, words, transcript, dropped = [], [], [], 0
-        total_segs = 0
-        best_lang, best_prob, best_kept = None, 0.0, -1
-
-        def _collect_segments(segs_iter, offset_s: float = 0.0) -> int:
-            nonlocal dropped, total_segs
-            kept_here = 0
-            for s in segs_iter:
-                total_segs += 1
-                txt = _clean_line((s.text or "").strip())
-                if not txt:
-                    continue
-                transcript.append(txt)
-                if is_hallucination(txt):
-                    dropped += 1
-                    continue
-                lines.append({"t": round(float(s.start) + offset_s, 2), "text": txt})
-                kept_here += 1
-                for w in (s.words or []):
-                    ww = (w.word or "").strip()
-                    if ww:
-                        words.append({"start": round(float(w.start) + offset_s, 3),
-                                      "end": round(float(w.end) + offset_s, 3),
-                                      "word": ww, "prob": round(float(w.probability), 3)})
-            return kept_here
-
-        if use_chunks:
-            active_sec = sum(iend - istart for istart, iend in islands)
-            log(f"[stem-chunk] {len(islands)} active island(s) ({active_sec:.1f}s/{dur:.1f}s active, {deep_silence_sec:.1f}s <-55dB)")
-            for istart, iend in islands:
-                chunk = audio[int(istart * 16000):int(iend * 16000)]
-                segments, info = model.transcribe(
-                    chunk, language=None, beam_size=5, vad_filter=False,
-                    word_timestamps=True, condition_on_previous_text=False,
-                    no_speech_threshold=0.8,
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            s = raw.strip()
+            if not s:
+                continue
+            jid = None
+            try:
+                job = json.loads(s)
+                jid = job.get("id")
+                result = _process_job(
+                    str(job["audio"]),
+                    str(job.get("title") or ""),
+                    str(job.get("artist") or ""),
+                    str(job.get("reference") or "auto"),
+                    asr_only=bool(job.get("asr_only", False)),
+                    min_lines=int(job.get("min_lines", a.min_lines)),
+                    stem_chunk=str(job.get("stem_chunk") or a.stem_chunk),
+                    get_model=_get_model,
                 )
-                segs_list = list(segments)
-                kept_here = _collect_segments(segs_list, istart)
-                if kept_here > best_kept or (kept_here == best_kept and info.language_probability > best_prob):
-                    best_lang = info.language
-                    best_prob = float(info.language_probability)
-                    best_kept = kept_here
-            log(f"[asr] chunked lang={best_lang} p={best_prob:.2f}, {total_segs} segments across {len(islands)} islands")
-        else:
-            segments, info = model.transcribe(
-                audio, language=None, beam_size=5, vad_filter=False,
-                word_timestamps=True, condition_on_previous_text=False,
-            )
-            segs_list = list(segments)   # generator -> list (transcription happens here)
-            best_lang = info.language
-            best_prob = float(info.language_probability)
-            log(f"[asr] language={best_lang} p={best_prob:.2f}, {len(segs_list)} segments")
-            _collect_segments(segs_list, 0.0)
-
-        # Keep dominant script plus legitimate bilingual secondary scripts (Latin/CJK),
-        # while still dropping stray single-line hallucinations in unrelated scripts.
-        scr = [x for x in (_line_script(l["text"]) for l in lines) if x]
-        if scr:
-            counts = Counter(scr)
-            dom = counts.most_common(1)[0][0]
-            total = len(scr)
-            keep_scripts = {dom}
-            for sc in ("latin", "cjk"):
-                if counts[sc] >= 2 and (sc == "latin" or counts[sc] >= 4 or (counts[sc] / total) >= 0.10):
-                    keep_scripts.add(sc)
-            before = len(lines)
-            lines = [l for l in lines if (_line_script(l["text"]) or dom) in keep_scripts]
-            dropped += before - len(lines)
-
-        lines = split_long_lines(lines, words)
-
-        instrumental = len(lines) < a.min_lines
-        corrected, reconciled = 0, False
-        if not instrumental and a.reference != "off":
-            if a.reference == "auto":
-                ref = fetch_reference(a.artist, a.title)
-            elif " - " in a.reference:
-                ar, ti = a.reference.split(" - ", 1)
-                ref = fetch_reference(ar, ti)
-            else:
-                ref = fetch_reference(a.artist, a.reference)
-            lines, corrected = reconcile(lines, ref)
-            reconciled = bool(ref)
-
-        result = {
-            "language": best_lang, "language_prob": round(float(best_prob), 3),
-            "duration": round(dur, 2), "instrumental": instrumental,
-            "lines": lines, "words": words, "transcript": "\n".join(transcript),
-            "reconciled": reconciled, "corrected": corrected,
-            "kept": len(lines), "dropped": dropped, "segments": total_segs,
-            "source": "asr",
-        }
-        log(f"[asr] kept {len(lines)} lines, dropped {dropped} hallucination(s), "
-            f"corrected {corrected}; instrumental={instrumental}")
-
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+            except Exception as ex:  # noqa: BLE001
+                result = {"error": str(ex)}
+            if jid is not None:
+                result["id"] = jid
+            real_stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+            real_stdout.flush()
 
 
 if __name__ == "__main__":

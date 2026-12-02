@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import backup, gamestate, meta, paths
+from . import backup, cache as cm, gamestate, meta, paths
+
+CHALLENGE_PROFILE_CACHE = paths.CACHE_DIR / "challenge_profiles.json"
+_PROFILE_STORE = cm.JsonFileCache(CHALLENGE_PROFILE_CACHE)
 
 WEIGHTS = {"regular": 1.0, "bouncer": 2.5, "boss": 5.0}
 
@@ -71,22 +74,76 @@ MAX_WAVES = 24
 DIFF_SCALE = {"easy": 0.6, "normal": 1.0, "hard": 1.5}
 
 
-def profile(folder: str) -> dict:
-    """Spectral + tempo profile for an imported song folder."""
-    import librosa
+def profile_session(*, flush_every: int = 25):
+    """Coalesce ``challenge_profiles.json`` writes across multi-song challenge sync runs."""
+    return _PROFILE_STORE.batch(flush_every=flush_every)
+
+
+def _curve_from_rms(rms: np.ndarray) -> tuple[list[float], float]:
+    rms_f = np.asarray(rms, dtype=float)
+    if rms_f.size == 0:
+        return [], 0.0
+    mx = float(np.max(rms_f))
+    if mx > 0:
+        rms_f = rms_f / mx
+    k = max(1, len(rms_f) // 100)
+    smoothed = np.convolve(rms_f, np.ones(k) / k, mode="same")
+    overall = float(np.mean(smoothed))
+    if len(smoothed) > 100:
+        idx = np.linspace(0, len(smoothed) - 1, 100).round().astype(int)
+        binned = smoothed[idx]
+    else:
+        binned = smoothed
+    return [round(float(v), 5) for v in binned], round(overall, 6)
+
+
+def profile(folder: str, *, audio_summary: dict | None = None) -> dict:
+    """Spectral + tempo profile for an imported song folder (cached by ``Audio.ogg`` stat)."""
     base = paths.imported_songs_dir() / folder
     data, _ = meta.read_meta(base / "Meta.json")
     tempo = float(data.get("tempo") or REF_TEMPO)
-    y, sr = librosa.load(str(base / "Audio.ogg"), sr=22050, mono=True)
-    audio_dur = len(y) / sr
+    ogg = base / "Audio.ogg"
+    st = ogg.stat() if ogg.exists() else None
+
+    cache_data = _PROFILE_STORE.load()
+    rec = cache_data.get(folder)
+    if (
+        audio_summary is None
+        and st is not None
+        and isinstance(rec, dict)
+        and rec.get("size") == st.st_size
+        and rec.get("mtime_ns") == st.st_mtime_ns
+        and isinstance(rec.get("curve"), list)
+    ):
+        audio_dur = float(rec.get("audio_dur") or 0.0)
+        curve_list = rec["curve"]
+        overall = float(rec.get("overall") or 0.0)
+    else:
+        if audio_summary is None:
+            from . import analyzer
+
+            audio_summary = analyzer.audio_rms_summary(str(ogg))
+        audio_dur = float(audio_summary["duration"])
+        curve_list, overall = _curve_from_rms(audio_summary["rms"])
+        if st is not None:
+            cache_data[folder] = {
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "audio_dur": round(audio_dur, 4),
+                "overall": overall,
+                "curve": curve_list,
+            }
+            _PROFILE_STORE.mark_dirty(cache_data)
+
     dur = max(30.0, audio_dur - float(data.get("startSongOffset") or 0) - float(data.get("endSongOffset") or 0))
-    rms = librosa.feature.rms(y=y)[0].astype(float)
-    if rms.max() > 0:
-        rms /= rms.max()
-    k = max(1, len(rms) // 100)
-    curve = np.convolve(rms, np.ones(k) / k, mode="same")
-    return {"folder": folder, "name": data.get("songName", folder), "tempo": tempo,
-            "duration": dur, "curve": curve, "overall": float(np.mean(curve))}
+    return {
+        "folder": folder,
+        "name": data.get("songName", folder),
+        "tempo": tempo,
+        "duration": dur,
+        "curve": np.asarray(curve_list, dtype=float),
+        "overall": overall,
+    }
 
 
 def _intensity_at(curve, frac: float) -> float:
@@ -185,10 +242,11 @@ def _distribute_regulars(n: int) -> dict:
 
 
 def build_challenge(folder: str, name: str, difficulty: str = "auto",
-                    arena: str | None = None, boss: str = "auto") -> tuple[dict, dict]:
+                    arena: str | None = None, boss: str = "auto",
+                    *, audio_summary: dict | None = None) -> tuple[dict, dict]:
     """Build a Challenge dict (and its plan) for an imported song folder. arena=None picks
     by vibe; boss in {"auto","force","none"} (auto = vibe-scaled stacking)."""
-    prof = profile(folder)
+    prof = profile(folder, audio_summary=audio_summary)
     song_meta, _ = meta.read_meta(paths.imported_songs_dir() / folder / "Meta.json")
     pl = plan(prof, difficulty)
     arena = arena or _select_arena(prof)

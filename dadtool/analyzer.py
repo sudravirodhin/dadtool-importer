@@ -246,13 +246,79 @@ def apply_tempo_floor(bpm: float) -> tuple[float, int, bool]:
     return final, mult, bool(final > TEMPO_WARN_ABOVE)
 
 
-def detect_silence_bounds(y, sr, rel_thresh=0.03, min_lead=1.0, min_trail=1.5, margin=0.1):
-    """(start_s, end_trim_s): leading silence to skip and trailing silence to trim,
-    only when the quiet stretch is prolonged (else 0). Threshold is relative to the
-    track peak, so it targets true dead air, not quiet musical passages."""
-    import librosa
-    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=512)[0]
-    if rms.size == 0:
+def _rms_envelope_from_array(y, frame_length: int = 2048, hop_length: int = HOP) -> np.ndarray:
+    """Compute centered frame RMS in pure NumPy (matches ``librosa.feature.rms``)."""
+    y_arr = np.asarray(y, dtype=np.float64)
+    if y_arr.ndim > 1:
+        y_arr = y_arr.mean(axis=1)
+    if y_arr.size == 0:
+        return np.zeros(0, dtype=np.float32)
+    pad = frame_length // 2
+    yp = np.pad(y_arr, (pad, frame_length - pad), mode="constant")
+    cs = np.concatenate(([0.0], np.cumsum(yp * yp)))
+    starts = np.arange(0, len(y_arr) + 1, hop_length)
+    ends = starts + frame_length
+    valid = ends <= len(yp)
+    starts, ends = starts[valid], ends[valid]
+    return np.sqrt(np.maximum(0.0, cs[ends] - cs[starts]) / float(frame_length)).astype(np.float32)
+
+
+def audio_rms_summary(path: str, *, y=None, sr: int | None = None) -> dict:
+    """Return ``{"duration", "sr", "hop", "rms"}`` without resampling 48 kHz sources when possible."""
+    if y is not None and sr is not None:
+        return {
+            "duration": len(y) / float(sr),
+            "sr": int(sr),
+            "hop": HOP,
+            "rms": _rms_envelope_from_array(y, frame_length=2048, hop_length=HOP),
+        }
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(str(path)) as f:
+            srate = int(f.samplerate)
+            duration = f.frames / float(srate)
+            hop = max(1, round(srate * (HOP / float(ANALYSIS_SR))))
+            hop_ms: list[np.ndarray] = []
+            for blk in f.blocks(blocksize=hop * 256, dtype="float32", always_2d=True):
+                mono = blk.mean(axis=1) if blk.shape[1] > 1 else blk[:, 0]
+                n_full = len(mono) // hop
+                if n_full:
+                    hop_ms.append((mono[: n_full * hop].reshape(n_full, hop) ** 2).mean(axis=1))
+                rem = mono[n_full * hop :]
+                if len(rem):
+                    hop_ms.append(np.array([(rem ** 2).mean()], dtype=np.float32))
+            ms = np.concatenate(hop_ms) if hop_ms else np.zeros(0, dtype=np.float32)
+            rms = (
+                np.sqrt(np.convolve(np.pad(ms, (2, 2)), [0.25, 0.25, 0.25, 0.25], mode="valid")[:-1]).astype(np.float32)
+                if ms.size
+                else ms
+            )
+            return {"duration": duration, "sr": srate, "hop": hop, "rms": rms}
+    except Exception:  # noqa: BLE001  (fallback for formats libsndfile cannot decode)
+        import librosa
+
+        y_fb, sr_fb = librosa.load(path, sr=ANALYSIS_SR, mono=True)
+        return {
+            "duration": len(y_fb) / float(sr_fb),
+            "sr": int(sr_fb),
+            "hop": HOP,
+            "rms": _rms_envelope_from_array(y_fb, frame_length=2048, hop_length=HOP),
+        }
+
+
+def _detect_silence_bounds_from_rms(
+    rms: np.ndarray,
+    sr: int,
+    hop: int,
+    dur: float,
+    *,
+    rel_thresh: float = 0.03,
+    min_lead: float = 1.0,
+    min_trail: float = 1.5,
+    margin: float = 0.1,
+) -> tuple[float, float]:
+    if rms.size == 0 or dur <= 0:
         return 0.0, 0.0
     peak = float(np.max(rms))
     if peak <= 0:
@@ -260,13 +326,23 @@ def detect_silence_bounds(y, sr, rel_thresh=0.03, min_lead=1.0, min_trail=1.5, m
     loud = np.where(rms > peak * rel_thresh)[0]
     if loud.size == 0:
         return 0.0, 0.0
-    dur = len(y) / sr
-    first_t = float(librosa.frames_to_time(loud[0], sr=sr, hop_length=512))
-    last_t = float(librosa.frames_to_time(loud[-1], sr=sr, hop_length=512))
+    first_t = float(loud[0] * hop / sr)
+    last_t = float(loud[-1] * hop / sr)
     start_s = max(0.0, first_t - margin) if first_t > min_lead else 0.0
     trail = dur - last_t
     end_trim = max(0.0, trail - margin) if trail > min_trail else 0.0
     return float(start_s), float(end_trim)
+
+
+def detect_silence_bounds(y, sr, rel_thresh=0.03, min_lead=1.0, min_trail=1.5, margin=0.1):
+    """(start_s, end_trim_s): leading silence to skip and trailing silence to trim,
+    only when the quiet stretch is prolonged (else 0). Threshold is relative to the
+    track peak, so it targets true dead air, not quiet musical passages."""
+    rms = _rms_envelope_from_array(y, frame_length=2048, hop_length=HOP)
+    dur = len(y) / float(sr) if sr else 0.0
+    return _detect_silence_bounds_from_rms(
+        rms, sr, HOP, dur, rel_thresh=rel_thresh, min_lead=min_lead, min_trail=min_trail, margin=margin,
+    )
 
 
 def compute_confidence(residual_ms: float, n_beats: int, source: str) -> float:
@@ -297,17 +373,22 @@ def _empty_result(path, duration, sr, flags, source):
     )
 
 
-def analyze(path: str) -> AnalysisResult:
-    import librosa
-    info = tracker.get_beats(path)
+def analyze(path: str, *, audio_summary_out: dict | None = None) -> AnalysisResult:
+    audio_buf: dict = {}
+    info = tracker.get_beats(path, audio_out=audio_buf)
     beats = clean_beats(np.array(sorted(float(b) for b in info.get("beats", []))))
     downbeats = np.array(sorted(float(d) for d in info.get("downbeats", [])))
     source = info.get("source", "?")
     flags: list[str] = []
 
-    y, sr = librosa.load(path, sr=ANALYSIS_SR, mono=True)
-    duration = len(y) / sr
-    start_s, end_trim_s = detect_silence_bounds(y, sr)
+    summary = audio_rms_summary(path, y=audio_buf.get("y"), sr=audio_buf.get("sr"))
+    if audio_summary_out is not None:
+        audio_summary_out.update(summary)
+    sr = summary["sr"]
+    duration = summary["duration"]
+    start_s, end_trim_s = _detect_silence_bounds_from_rms(
+        summary["rms"], sr, summary["hop"], duration,
+    )
 
     if beats.size < 8:
         flags.append("too few beats - very low confidence")

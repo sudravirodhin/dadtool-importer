@@ -125,9 +125,11 @@ def _fetch_plain_reference(artist: str, title: str) -> str:
     """Optional untimed plain reference lyrics from LRClib (text hint only)."""
     if not title:
         return ""
+    cands: list[str] = []
     for cand in (_strip_title_tail(title), clean_title(title)):
-        if not cand:
-            continue
+        if cand and cand not in cands:
+            cands.append(cand)
+    for cand in cands:
         q = {"track_name": cand}
         if artist and artist != "?":
             q["artist_name"] = artist

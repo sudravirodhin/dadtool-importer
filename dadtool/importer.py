@@ -88,7 +88,7 @@ def existing_hashes() -> dict[str, str]:
     return _scan_existing_songs()[0]
 
 
-def _run_auto_extras(folder: str, song_name: str) -> None:
+def _run_auto_extras(folder: str, song_name: str, *, audio_summary: dict | None = None) -> None:
     """Auto-generate a procedural Challenge and/or DRAFT .lrc if configured.
 
     Called after both fresh imports and reimports; never fails the caller."""
@@ -98,7 +98,7 @@ def _run_auto_extras(folder: str, song_name: str) -> None:
         try:
             from . import challenge as _ch
             cname = _ch.auto_name(song_name)
-            cmeta, _ = _ch.build_challenge(folder, cname)
+            cmeta, _ = _ch.build_challenge(folder, cname, audio_summary=audio_summary)
             _ch.write_challenge(cname, cmeta, do_backup=False, allow_running=True)
         except Exception:  # noqa: BLE001  — never fail the import/reimport
             pass
@@ -143,7 +143,8 @@ def external_import(source_path, song_name=None, artist=None, folder=None,
     ogg = dest / "Audio.ogg"
     transcode_to_ogg(source_path, ogg)
 
-    result = analyzer.analyze(str(ogg))
+    audio_summary: dict = {}
+    result = analyzer.analyze(str(ogg), audio_summary_out=audio_summary)
     base_meta = {
         "version": 1,
         "uniqueId": _new_unique_id(taken_ids),
@@ -167,7 +168,7 @@ def external_import(source_path, song_name=None, artist=None, folder=None,
     verified = all(back.get(k) == new.get(k) for k in
                    ("tempo", "beatOffset", "customTempoSections", "startSongOffset", "endSongOffset"))
 
-    _run_auto_extras(folder, disp_name)
+    _run_auto_extras(folder, disp_name, audio_summary=audio_summary)
 
     return {
         "folder": folder, "songName": song_name, "artist": artist,
@@ -203,10 +204,11 @@ def reimport(source_path, folder, *, do_backup: bool = True,
 
     backup_dir = backup.backup_saved(reason=f"reimport {folder}") if do_backup else None
 
+    audio_summary: dict = {}
     with tempfile.TemporaryDirectory() as td:
         tmp_ogg = Path(td) / "Audio.ogg"
         transcode_to_ogg(source_path, tmp_ogg)
-        result = analyzer.analyze(str(tmp_ogg))
+        result = analyzer.analyze(str(tmp_ogg), audio_summary_out=audio_summary)
         shutil.rmtree(dest)            # purge the old entry
         dest.mkdir(parents=True)
         shutil.copyfile(str(tmp_ogg), str(dest / "Audio.ogg"))  # copy (don't move from 0o700 tempdir) so dest inherits Saved ACLs
@@ -235,7 +237,7 @@ def reimport(source_path, folder, *, do_backup: bool = True,
         back.get(k) == new.get(k) for k in
         ("tempo", "beatOffset", "customTempoSections", "startSongOffset", "endSongOffset")))
 
-    _run_auto_extras(folder, old.get("songName") or folder)
+    _run_auto_extras(folder, old.get("songName") or folder, audio_summary=audio_summary)
 
     return {
         "folder": folder, "songName": old.get("songName"),

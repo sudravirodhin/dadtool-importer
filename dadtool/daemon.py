@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import backup, importer, paths, sources
+from . import backup, importer, paths, sources, tracker
 
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus", ".aac"}
 
@@ -27,45 +27,46 @@ def _process_once(sizes: dict, state: dict, stable_only: bool, log, limit: int =
     processed = paths.PROCESSED_DIR
     failed = pending / "_failed"
     n = 0
-    for f in sorted(pending.iterdir()):
-        if not f.is_file() or f.suffix.lower() not in AUDIO_EXTS:
-            continue
-        sz = f.stat().st_size
-        if stable_only and sizes.get(f.name) != sz:
-            sizes[f.name] = sz  # size still changing => still being copied; wait a poll
-            continue
-        sizes.pop(f.name, None)
-        if not state["backed_up"]:
-            try:
-                log("backup: " + str(backup.backup_saved(reason="daemon first import")))
-                state["backed_up"] = True
-            except Exception as e:  # noqa: BLE001
-                log(f"BACKUP FAILED: {e} (pending files untouched; fix error and restart watcher)")
-                raise RuntimeError(f"backup failed: {e}") from e
-        try:
-            # File the source into processed/ FIRST, then import from there, so the
-            # originalAudioFilePath we record is the final location (not the now-gone
-            # pending path - which made the game warn "original source no longer exists").
-            dest = sources.move_into(f, processed)
-            try:
-                r = importer.external_import(str(dest), allow_running=True, do_backup=False)
-            except importer.DuplicateSongError as de:
-                sources.move_into(dest, pending / "_duplicates")
-                log(f"duplicate of {de.existing_folder!r}: {f.name}  -> _duplicates/")
+    with tracker.beat_session():
+        for f in sorted(pending.iterdir()):
+            if not f.is_file() or f.suffix.lower() not in AUDIO_EXTS:
                 continue
-            except Exception:  # noqa: BLE001
-                sources.move_into(dest, failed)  # quarantine the moved source on failure
-                raise
-            n += 1
-            flags = ("  | " + "; ".join(r["flags"])) if r["flags"] else ""
-            log(f"imported: {r['songName']!r} - {r['artist']!r}  {r['tempo']} BPM  "
-                f"{r['consistency']} conf {r['confidence']} sections {r['sections']}{flags}")
-            if limit and n >= limit:
-                break
-        except FileExistsError:
-            log(f"skip (song folder already exists): {f.name}  -> _failed/")
-        except Exception as e:  # noqa: BLE001
-            log(f"ERROR {f.name}: {e}  -> _failed/")
+            sz = f.stat().st_size
+            if stable_only and sizes.get(f.name) != sz:
+                sizes[f.name] = sz  # size still changing => still being copied; wait a poll
+                continue
+            sizes.pop(f.name, None)
+            if not state["backed_up"]:
+                try:
+                    log("backup: " + str(backup.backup_saved(reason="daemon first import")))
+                    state["backed_up"] = True
+                except Exception as e:  # noqa: BLE001
+                    log(f"BACKUP FAILED: {e} (pending files untouched; fix error and restart watcher)")
+                    raise RuntimeError(f"backup failed: {e}") from e
+            try:
+                # File the source into processed/ FIRST, then import from there, so the
+                # originalAudioFilePath we record is the final location (not the now-gone
+                # pending path - which made the game warn "original source no longer exists").
+                dest = sources.move_into(f, processed)
+                try:
+                    r = importer.external_import(str(dest), allow_running=True, do_backup=False)
+                except importer.DuplicateSongError as de:
+                    sources.move_into(dest, pending / "_duplicates")
+                    log(f"duplicate of {de.existing_folder!r}: {f.name}  -> _duplicates/")
+                    continue
+                except Exception:  # noqa: BLE001
+                    sources.move_into(dest, failed)  # quarantine the moved source on failure
+                    raise
+                n += 1
+                flags = ("  | " + "; ".join(r["flags"])) if r["flags"] else ""
+                log(f"imported: {r['songName']!r} - {r['artist']!r}  {r['tempo']} BPM  "
+                    f"{r['consistency']} conf {r['confidence']} sections {r['sections']}{flags}")
+                if limit and n >= limit:
+                    break
+            except FileExistsError:
+                log(f"skip (song folder already exists): {f.name}  -> _failed/")
+            except Exception as e:  # noqa: BLE001
+                log(f"ERROR {f.name}: {e}  -> _failed/")
     return n
 
 

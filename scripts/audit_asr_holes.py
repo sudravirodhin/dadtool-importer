@@ -354,7 +354,7 @@ def main() -> None:
     if args.apply and flagged:
         lyrics._backup_existing(paths.CACHE_DIR / "lyrics_ost_asr.json")
         total_added = 0
-        with tempfile.TemporaryDirectory(prefix="dad_hole_") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="dad_hole_") as tmpdir, lyrics.worker_session():
             tmp_root = Path(tmpdir)
             for idx, (rec, mp3_p, scan) in enumerate(flagged, 1):
                 if gamestate.is_game_running():

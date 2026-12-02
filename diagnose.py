@@ -15,7 +15,7 @@ try:
 except Exception:
     pass
 
-from dadtool import analyzer, cache as cm, gamestate, lyrics, meta, paths, writer
+from dadtool import analyzer, cache as cm, gamestate, lyrics, meta, paths, tracker, writer
 from dadtool.lrc_common import read_lrc_tags
 from dadtool.metadata import _extract_keywords, _is_acoustid_plausible, from_tags
 
@@ -47,102 +47,103 @@ def main(argv=None) -> None:
 
     flagged = []
 
-    for i, folder in enumerate(songs, 1):
-        folder_path = songs_dir / folder
-        meta_file = folder_path / "Meta.json"
-        audio_file = folder_path / "Audio.ogg"
+    with tracker.beat_session():
+        for i, folder in enumerate(songs, 1):
+            folder_path = songs_dir / folder
+            meta_file = folder_path / "Meta.json"
+            audio_file = folder_path / "Audio.ogg"
 
-        m, _enc = meta.read_meta(meta_file)
-        key = cm.key_for(m, audio_file)
-        entry = cm.get(analysis_cache, key)
+            m, _enc = meta.read_meta(meta_file)
+            key = cm.key_for(m, audio_file)
+            entry = cm.get(analysis_cache, key)
 
-        is_cached = True
-        if entry and cm.fresh(entry, build, fmt, analyzer.ANALYZER_VERSION):
-            ad = entry["analysis"]
-        else:
-            is_cached = False
-            try:
-                ad = analyzer.analyze(str(audio_file)).to_dict()
-            except Exception as e:
-                print(f"[{i}/{len(songs)}] ERROR analyzing {folder}: {e}")
-                continue
-
-        issues = []
-
-        # 1. Check beatOffset and Tempo alignment
-        tempo_game = m.get("tempo", 120)
-        sections = ad.get("bpm_sections") or []
-        expected_bpm = sections[0]["tempo"] if sections else ad["final_bpm"]
-        expected_tempo = writer.tempo_json_value(expected_bpm)
-
-        start_off = float(m.get("startSongOffset") or 0.0)
-        expected_offset = writer.beat_offset_ms(ad["first_downbeat_s"], expected_bpm, start_off)
-        offset_game = m.get("beatOffset", 0)
-
-        if abs(offset_game - expected_offset) > 3:
-            issues.append(
-                f"Sync mismatch: Meta beatOffset is {offset_game}ms, but analyzer expects "
-                f"{expected_offset}ms (diff: {offset_game - expected_offset}ms)"
-            )
-        if abs(tempo_game - expected_tempo) > 0.01:
-            issues.append(f"Tempo mismatch: Meta tempo is {tempo_game} BPM, but analyzer expects {expected_tempo} BPM")
-
-        # 2. Check tracking confidence / grid residual
-        residual = ad.get("grid_residual_ms", 0.0)
-        confidence = ad.get("confidence", 1.0)
-        consistency = ad.get("consistency", "CONSISTENT")
-
-        if confidence < 0.6:
-            issues.append(f"Low beat tracking confidence ({confidence:.2f})")
-        if residual > 30.0:
-            issues.append(f"High grid residual error ({residual:.1f} ms) - beats might drift or feel loose")
-        if consistency == "VARIABLE":
-            issues.append(f"Variable tempo detected ({len(ad.get('bpm_sections', []))} sections)")
-
-        # 3. Check version variant plausibility
-        song_name = m.get("songName", "")
-        if " - " in song_name:
-            artist, title = (p.strip() for p in song_name.split(" - ", 1))
-        else:
-            artist, title = "", song_name
-
-        t_title, t_artist = from_tags(audio_file)
-        if not _is_acoustid_plausible(title, artist, folder, t_title, t_artist):
-            issues.append(
-                f"Implausible version matched: Meta has '{song_name}', but folder/tags suggest "
-                "a different version (e.g. live, acoustic, or wrong song)"
-            )
-
-        # 4. Check Lyrics status
-        if lrc_dir is not None:
-            lrc_key = lyrics.song_key(m)
-            lrc_file = lrc_dir / f"{lrc_key}.lrc"
-            miss_file = lrc_dir / f"{lrc_key}.miss"
-
-            if not lrc_file.exists() and not miss_file.exists():
-                issues.append("Missing lyrics file (no .lrc or .miss found in mod cache)")
-            elif lrc_file.exists():
+            is_cached = True
+            if entry and cm.fresh(entry, build, fmt, analyzer.ANALYZER_VERSION):
+                ad = entry["analysis"]
+            else:
+                is_cached = False
                 try:
-                    ti_val, _ = read_lrc_tags(lrc_file)
-                    ti_tag = ti_val or ""
-                    ac_var = _extract_keywords(ti_tag) & {"live", "remix", "acoustic", "instrumental"}
-                    meta_var = _extract_keywords(title) & {"live", "remix", "acoustic", "instrumental"}
-                    if ac_var != meta_var:
-                        issues.append(
-                            f"Lyric mismatch: Lyric [ti:{ti_tag}] is a different version variant than the song title '{title}'"
-                        )
+                    ad = analyzer.analyze(str(audio_file)).to_dict()
                 except Exception as e:
-                    issues.append(f"Error checking lyrics file: {e}")
+                    print(f"[{i}/{len(songs)}] ERROR analyzing {folder}: {e}")
+                    continue
 
-        if issues:
-            flagged.append({
-                "folder": folder,
-                "title": song_name,
-                "issues": issues,
-                "is_cached": is_cached,
-                "confidence": confidence,
-                "residual": residual,
-            })
+            issues = []
+
+            # 1. Check beatOffset and Tempo alignment
+            tempo_game = m.get("tempo", 120)
+            sections = ad.get("bpm_sections") or []
+            expected_bpm = sections[0]["tempo"] if sections else ad["final_bpm"]
+            expected_tempo = writer.tempo_json_value(expected_bpm)
+
+            start_off = float(m.get("startSongOffset") or 0.0)
+            expected_offset = writer.beat_offset_ms(ad["first_downbeat_s"], expected_bpm, start_off)
+            offset_game = m.get("beatOffset", 0)
+
+            if abs(offset_game - expected_offset) > 3:
+                issues.append(
+                    f"Sync mismatch: Meta beatOffset is {offset_game}ms, but analyzer expects "
+                    f"{expected_offset}ms (diff: {offset_game - expected_offset}ms)"
+                )
+            if abs(tempo_game - expected_tempo) > 0.01:
+                issues.append(f"Tempo mismatch: Meta tempo is {tempo_game} BPM, but analyzer expects {expected_tempo} BPM")
+
+            # 2. Check tracking confidence / grid residual
+            residual = ad.get("grid_residual_ms", 0.0)
+            confidence = ad.get("confidence", 1.0)
+            consistency = ad.get("consistency", "CONSISTENT")
+
+            if confidence < 0.6:
+                issues.append(f"Low beat tracking confidence ({confidence:.2f})")
+            if residual > 30.0:
+                issues.append(f"High grid residual error ({residual:.1f} ms) - beats might drift or feel loose")
+            if consistency == "VARIABLE":
+                issues.append(f"Variable tempo detected ({len(ad.get('bpm_sections', []))} sections)")
+
+            # 3. Check version variant plausibility
+            song_name = m.get("songName", "")
+            if " - " in song_name:
+                artist, title = (p.strip() for p in song_name.split(" - ", 1))
+            else:
+                artist, title = "", song_name
+
+            t_title, t_artist = from_tags(audio_file)
+            if not _is_acoustid_plausible(title, artist, folder, t_title, t_artist):
+                issues.append(
+                    f"Implausible version matched: Meta has '{song_name}', but folder/tags suggest "
+                    "a different version (e.g. live, acoustic, or wrong song)"
+                )
+
+            # 4. Check Lyrics status
+            if lrc_dir is not None:
+                lrc_key = lyrics.song_key(m)
+                lrc_file = lrc_dir / f"{lrc_key}.lrc"
+                miss_file = lrc_dir / f"{lrc_key}.miss"
+
+                if not lrc_file.exists() and not miss_file.exists():
+                    issues.append("Missing lyrics file (no .lrc or .miss found in mod cache)")
+                elif lrc_file.exists():
+                    try:
+                        ti_val, _ = read_lrc_tags(lrc_file)
+                        ti_tag = ti_val or ""
+                        ac_var = _extract_keywords(ti_tag) & {"live", "remix", "acoustic", "instrumental"}
+                        meta_var = _extract_keywords(title) & {"live", "remix", "acoustic", "instrumental"}
+                        if ac_var != meta_var:
+                            issues.append(
+                                f"Lyric mismatch: Lyric [ti:{ti_tag}] is a different version variant than the song title '{title}'"
+                            )
+                    except Exception as e:
+                        issues.append(f"Error checking lyrics file: {e}")
+
+            if issues:
+                flagged.append({
+                    "folder": folder,
+                    "title": song_name,
+                    "issues": issues,
+                    "is_cached": is_cached,
+                    "confidence": confidence,
+                    "residual": residual,
+                })
 
     if not flagged:
         print("All songs are fully aligned, highly confident, and correctly synchronized!")

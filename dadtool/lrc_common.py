@@ -6,16 +6,20 @@ implementation.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
-import urllib.error
+import threading
 import urllib.parse
-import urllib.request
 from pathlib import Path
+from typing import Iterator
 
 LRCLIB_URL = "https://lrclib.net"
 USER_AGENT = "dadtool-lyrics/1.0 (+https://lrclib.net)"
 DURATION_TOLERANCE_S = 8
+
+_HTTP_LOCAL = threading.local()
+_VER_TOKEN_RE = re.compile(r"[\(\[]([^)\]]+)[\)\]]")
 
 
 def _strip_title_tail(title: str) -> str:
@@ -45,19 +49,117 @@ def format_ts(t: float) -> str:
     return f"{m:02d}:{t - m * 60:05.2f}"
 
 
+def _close_http_conn() -> None:
+    conn = getattr(_HTTP_LOCAL, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _HTTP_LOCAL.conn = None
+    _HTTP_LOCAL.target = None
+
+
+def _get_http_conn(scheme: str, netloc: str, timeout: int) -> http.client.HTTPConnection:
+    target = (scheme, netloc)
+    conn = getattr(_HTTP_LOCAL, "conn", None)
+    if conn is None or getattr(_HTTP_LOCAL, "target", None) != target:
+        _close_http_conn()
+        parsed = urllib.parse.urlsplit(f"{scheme}://{netloc}")
+        host = parsed.hostname or netloc
+        port = parsed.port
+        if scheme == "http":
+            conn = http.client.HTTPConnection(host, port=port, timeout=timeout)
+        else:
+            conn = http.client.HTTPSConnection(host, port=port, timeout=timeout)
+        _HTTP_LOCAL.conn = conn
+        _HTTP_LOCAL.target = target
+    else:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(timeout)
+            except OSError:
+                _close_http_conn()
+                return _get_http_conn(scheme, netloc, timeout)
+    return conn
+
+
 def lrclib_get(path: str, params: dict, *, timeout: int = 20, log_fn=None) -> tuple[int, dict | list | None]:
-    """Perform a GET JSON request against LRClib."""
-    url = LRCLIB_URL + path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        return e.code, None
-    except Exception as e:  # noqa: BLE001  (network/parse: treat as no-result)
-        if log_fn:
-            log_fn(f"[lrclib] request failed: {e}")
-        return 0, None
+    """Perform a pooled Keep-Alive GET JSON request against LRClib."""
+    base = urllib.parse.urlsplit(LRCLIB_URL)
+    scheme = base.scheme or "https"
+    netloc = base.netloc or "lrclib.net"
+    base_path = base.path.rstrip("/")
+    req_path = f"{base_path}{path}?{urllib.parse.urlencode(params)}"
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Connection": "keep-alive",
+    }
+
+    for attempt in range(2):
+        conn = _get_http_conn(scheme, netloc, timeout)
+        try:
+            conn.request("GET", req_path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+            conn_hdr = (resp.getheader("Connection") or "").lower()
+            if resp.will_close or conn_hdr == "close":
+                _close_http_conn()
+            if status in (301, 302, 303, 307, 308):
+                loc = resp.getheader("Location")
+                if loc:
+                    r_url = urllib.parse.urlsplit(urllib.parse.urljoin(LRCLIB_URL, loc))
+                    r_conn = _get_http_conn(r_url.scheme or scheme, r_url.netloc or netloc, timeout)
+                    r_path = r_url.path + (f"?{r_url.query}" if r_url.query else "")
+                    r_conn.request("GET", r_path, headers=headers)
+                    r_resp = r_conn.getresponse()
+                    body = r_resp.read()
+                    status = r_resp.status
+            if status == 200:
+                return 200, json.loads(body.decode("utf-8"))
+            return status, None
+        except (http.client.HTTPException, OSError) as e:
+            _close_http_conn()
+            if attempt == 0:
+                continue
+            if log_fn:
+                log_fn(f"[lrclib] request failed: {e}")
+            return 0, None
+        except Exception as e:  # noqa: BLE001  (JSON parse or unexpected error)
+            _close_http_conn()
+            if log_fn:
+                log_fn(f"[lrclib] request failed: {e}")
+            return 0, None
+    return 0, None
+
+
+def _title_search_plan(title: str) -> tuple[list[str], list[str]]:
+    """Build ordered deduplicated title variants and lowercase version tokens."""
+    stripped = _strip_title_tail(title) if title else ""
+    ver_tokens = [m.strip().lower() for m in _VER_TOKEN_RE.findall(stripped) if m.strip()]
+    cands: list[str] = []
+    for c in (title.strip(), stripped, clean_title(title) if title else ""):
+        if c and c not in cands:
+            cands.append(c)
+    return cands, ver_tokens
+
+
+def _ver_mismatch(ver_tokens: list[str], track_name: str) -> int:
+    if not ver_tokens:
+        return 0
+    tn = (track_name or "").lower()
+    return sum(1 for tok in ver_tokens if tok not in tn)
+
+
+def lrc_candidate_signature(raw_lrc: str, *, min_lines: int = 4) -> tuple | None:
+    """Return a compact deduplication key for a synced LRC, or None if under ``min_lines``."""
+    lns = parse_lrc_lines(raw_lrc)
+    if len(lns) < min_lines:
+        return None
+    return (len(lns), round(lns[0]["t"], 1), lns[0]["text"].lower()[:24], round(lns[-1]["t"], 1))
 
 
 def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int = 20,
@@ -66,19 +168,7 @@ def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int
     def _ret(lrc: str | None, dur_val: float = 0.0):
         return (lrc, dur_val) if return_meta else lrc
 
-    stripped = _strip_title_tail(title) if title else ""
-    ver_tokens = [m.strip().lower() for m in re.findall(r"[\(\[]([^)\]]+)[\)\]]", stripped) if m.strip()]
-
-    def _ver_mismatch(track_name: str) -> int:
-        if not ver_tokens:
-            return 0
-        tn = (track_name or "").lower()
-        return sum(1 for tok in ver_tokens if tok not in tn)
-
-    cands: list[str] = []
-    for c in (title.strip(), stripped, clean_title(title) if title else ""):
-        if c and c not in cands:
-            cands.append(c)
+    cands, ver_tokens = _title_search_plan(title)
     if not cands:
         return _ret(None, 0.0)
 
@@ -89,7 +179,7 @@ def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int
                 params["duration"] = int(duration)
             st, data = lrclib_get("/api/get", params, timeout=timeout, log_fn=log_fn)
             if st == 200 and isinstance(data, dict) and data.get("syncedLyrics"):
-                if _ver_mismatch(data.get("trackName") or "") == 0:
+                if _ver_mismatch(ver_tokens, data.get("trackName") or "") == 0:
                     cdur = float(data.get("duration") or 0.0)
                     if log_fn:
                         log_fn(f"[lrclib] exact match found ({cand!r}, duration={cdur:.1f}s)")
@@ -107,7 +197,7 @@ def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int
                 cdur = float(c.get("duration") or 0.0)
                 diff = abs(cdur - duration) if duration else 0.0
                 if not duration or diff <= DURATION_TOLERANCE_S:
-                    eligible.append((_ver_mismatch(c.get("trackName") or ""), diff, c, cdur))
+                    eligible.append((_ver_mismatch(ver_tokens, c.get("trackName") or ""), diff, c, cdur))
             if eligible:
                 eligible.sort(key=lambda item: (item[0], item[1]))
                 _mm, best_diff, best, best_dur = eligible[0]
@@ -115,6 +205,76 @@ def fetch_lrclib(artist: str, title: str, duration: float = 0.0, *, timeout: int
                     log_fn(f"[lrclib] search match found ({best.get('trackName')!r}, diff={best_diff:.1f}s, dur={best_dur:.1f}s)")
                 return _ret(best["syncedLyrics"], best_dur)
     return _ret(None, 0.0)
+
+
+def iter_lrclib_candidates(
+    artist: str,
+    title: str,
+    duration: float = 0.0,
+    *,
+    timeout: int = 20,
+    log_fn=None,
+    max_candidates: int = 5,
+) -> Iterator[tuple[str, float, str]]:
+    """Staged generator yielding unique synced LRC candidates ``(text, dur, track)``.
+
+    Yields ``/api/get`` exact hits immediately before issuing ``/api/search`` or
+    secondary title variants so callers verifying sync can short-circuit on match.
+    """
+    cands, ver_tokens = _title_search_plan(title)
+    if not cands or max_candidates <= 0:
+        return
+
+    seen_sigs: set[tuple] = set()
+    yielded = 0
+
+    def _score_candidate(raw_lrc: str, cdur: float, track_name: str, force_bucket: int | None = None):
+        sig = lrc_candidate_signature(raw_lrc)
+        if sig is None or sig in seen_sigs:
+            return None
+        diff = abs(cdur - duration) if (duration and cdur) else 0.0
+        if duration and cdur and diff > 30.0:
+            return None
+        bucket = force_bucket if force_bucket is not None else (0 if (not duration or not cdur or diff <= DURATION_TOLERANCE_S) else 1)
+        seen_sigs.add(sig)
+        return ((bucket, _ver_mismatch(ver_tokens, track_name), diff), raw_lrc, float(cdur or 0.0), track_name)
+
+    for cand in cands:
+        if artist:
+            params: dict[str, str | int] = {"artist_name": artist, "track_name": cand}
+            if duration > 0:
+                params["duration"] = int(duration)
+            st, data = lrclib_get("/api/get", params, timeout=timeout, log_fn=log_fn)
+            if st == 200 and isinstance(data, dict) and data.get("syncedLyrics"):
+                cdur = float(data.get("duration") or 0.0)
+                tname = data.get("trackName") or cand
+                item = _score_candidate(data["syncedLyrics"], cdur, tname, force_bucket=0)
+                if item is not None:
+                    yield (item[1], item[2], item[3])
+                    yielded += 1
+                    if yielded >= max_candidates:
+                        return
+
+        q: dict[str, str] = {"track_name": cand}
+        if artist:
+            q["artist_name"] = artist
+        st, results = lrclib_get("/api/search", q, timeout=timeout, log_fn=log_fn)
+        if st == 200 and isinstance(results, list):
+            batch: list[tuple[tuple[int, int, float], str, float, str]] = []
+            for c in results:
+                if not c.get("syncedLyrics"):
+                    continue
+                cdur = float(c.get("duration") or 0.0)
+                tname = c.get("trackName") or ""
+                item = _score_candidate(c["syncedLyrics"], cdur, tname)
+                if item is not None:
+                    batch.append(item)
+            batch.sort(key=lambda it: it[0])
+            for _key, raw_lrc, cdur, tname in batch:
+                yield (raw_lrc, cdur, tname)
+                yielded += 1
+                if yielded >= max_candidates:
+                    return
 
 
 def fetch_lrclib_candidates(
@@ -127,64 +287,16 @@ def fetch_lrclib_candidates(
     max_candidates: int = 5,
 ) -> list[tuple[str, float, str]]:
     """Return up to ``max_candidates`` unique synced LRC candidates ``(text, dur, track)``."""
-    stripped = _strip_title_tail(title) if title else ""
-    ver_tokens = [m.strip().lower() for m in re.findall(r"[\(\[]([^)\]]+)[\)\]]", stripped) if m.strip()]
-
-    def _ver_mismatch(track_name: str) -> int:
-        if not ver_tokens:
-            return 0
-        tn = (track_name or "").lower()
-        return sum(1 for tok in ver_tokens if tok not in tn)
-
-    cands: list[str] = []
-    for c in (title.strip(), stripped, clean_title(title) if title else ""):
-        if c and c not in cands:
-            cands.append(c)
-    if not cands:
-        return []
-
-    seen_sigs: set[tuple] = set()
-    scored: list[tuple[tuple[int, int, float], str, float, str]] = []
-
-    def _add_candidate(raw_lrc: str, cdur: float, track_name: str, force_bucket: int | None = None) -> None:
-        lns = parse_lrc_lines(raw_lrc)
-        if len(lns) < 4:
-            return
-        sig = (len(lns), round(lns[0]["t"], 1), lns[0]["text"].lower()[:24], round(lns[-1]["t"], 1))
-        if sig in seen_sigs:
-            return
-        diff = abs(cdur - duration) if (duration and cdur) else 0.0
-        if duration and cdur and diff > 30.0:
-            return
-        bucket = force_bucket if force_bucket is not None else (0 if (not duration or not cdur or diff <= DURATION_TOLERANCE_S) else 1)
-        seen_sigs.add(sig)
-        scored.append(((bucket, _ver_mismatch(track_name), diff), raw_lrc, float(cdur or 0.0), track_name))
-
-    for cand in cands:
-        if artist:
-            params: dict[str, str | int] = {"artist_name": artist, "track_name": cand}
-            if duration > 0:
-                params["duration"] = int(duration)
-            st, data = lrclib_get("/api/get", params, timeout=timeout, log_fn=log_fn)
-            if st == 200 and isinstance(data, dict) and data.get("syncedLyrics"):
-                cdur = float(data.get("duration") or 0.0)
-                tname = data.get("trackName") or cand
-                _add_candidate(data["syncedLyrics"], cdur, tname, force_bucket=0)
-
-        q: dict[str, str] = {"track_name": cand}
-        if artist:
-            q["artist_name"] = artist
-        st, results = lrclib_get("/api/search", q, timeout=timeout, log_fn=log_fn)
-        if st == 200 and isinstance(results, list):
-            for c in results:
-                if not c.get("syncedLyrics"):
-                    continue
-                cdur = float(c.get("duration") or 0.0)
-                tname = c.get("trackName") or ""
-                _add_candidate(c["syncedLyrics"], cdur, tname)
-
-    scored.sort(key=lambda item: item[0])
-    return [(raw_lrc, cdur, tname) for _key, raw_lrc, cdur, tname in scored[:max_candidates]]
+    return list(
+        iter_lrclib_candidates(
+            artist,
+            title,
+            duration,
+            timeout=timeout,
+            log_fn=log_fn,
+            max_candidates=max_candidates,
+        )
+    )
 
 
 def parse_lrc_lines(text: str) -> list[dict]:

@@ -34,7 +34,7 @@ Offline beat-sync, song importer, playlist/challenge builder, and `.lrc` lyrics 
 ## 4. Runtime Baseline, Commands & Conventions
 
 - **Repo & Identity**: `github.com/sudravirodhin/dadtool-importer` (MIT); dev **Gregory Conroy** (`@sudravirodhin`); not affiliated with Brain Jar Games. Sister repo: `dadtool-marquee-hud` (`CL-29008` crash = `sudravirodhin/dadtool-marquee-hud#2`, upstream UE4SS — do not re-investigate here).
-- **Version & Baseline**: **`v0.2.0`**, validated in-game on Steam build **`26577163`** (`CL-35298`, `2026-11-12`) with Marquee `v0.4.42`. Post-patch: `revalidate` -> `restore` -> `batch` -> `diagnose.py`.
+- **Version & Baseline**: **`v0.2.1`** (`v0.2.0` in-game validated baseline on Steam build **`26577163`**, `CL-35298`, `2026-11-12` with Marquee `v0.4.42`). Post-patch: `revalidate` -> `restore` -> `batch` -> `diagnose.py`.
 - **Environments & CLI**: `.venv` (Python 3.12), `dad-beat` conda (`beat_this_python`), `lyrics_lab/.venv` (`lrcgen_python`). Run `.venv\Scripts\python.exe -m dadtool.cli <cmd>` (or `dad.cmd` / `watch.cmd`).
 - **Windows & Long-Run Rules**: All subprocesses pass `encoding="utf-8", errors="replace"`. Use Python for `[bracket]` song paths (PS wildcard trap). Call `gh.exe` via `& "<GH_CLI_PATH>"` from `.env`. Chunk long jobs (`--limit N`) — background tasks die ~18–20 min in; verify disk counts.
 - **Commits**: End commit messages dynamically with the active model/agent: `Co-Authored-By: <Model Name> <noreply@domain.com>`. Keep `README.md` and `AGENTS.md` build baseline in sync.

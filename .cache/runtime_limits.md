@@ -3,8 +3,9 @@ Sources: `dadtool/{paths,gamestate,writer,tracker,lyrics,metadata,analyzer,backu
 
 ## 1. Runtime, Isolated Envs & Config (`dad_config.json`, gitignored)
 - **Host**: Windows 11, Python 3.12 (`.venv`). `dadtool/paths.py` is the ONLY game-dir resolver (`DAD_SAVED_DIR` > `dad_config.json:saved_dir` > `%LOCALAPPDATA%\Pagoda\Saved`).
-- **`beat_this` worker**: conda env `dad-beat` (py3.11 + CPU torch + `beat_this`); `tracker.py` -> `scripts/beat_this_worker.py` (`timeout=900s`, stdout last line = JSON; `librosa` fallback).
-- **`lrcgen` worker**: isolated venv (`lyrics_lab/.venv`, `faster-whisper` int8/CPU, no torch; models in `lyrics_lab/models`); `lyrics.py` -> `scripts/lrcgen_worker.py` (`timeout=1800s`). **VAD OFF** (`vad_filter=False` — Silero drops ~50% vocals on dense EDM); uses `STOCK` + dominant-script filters.
+- **`beat_this` worker**: conda env `dad-beat` (py3.11 + CPU torch + `beat_this`); `tracker.py` -> `scripts/beat_this_worker.py` (`--serve` JSONL or single-shot, `timeout=900s`, `librosa` fallback).
+- **`lrcgen` worker**: isolated venv (`lyrics_lab/.venv`, `faster-whisper` int8/CPU, no torch; models in `lyrics_lab/models`); `lyrics.py` -> `scripts/lrcgen_worker.py` (`--serve` JSONL or `--audio`, `timeout=1800s`). **VAD OFF** (`vad_filter=False` — Silero drops ~50% vocals on dense EDM); uses `STOCK` + dominant-script filters.
+- **`sync_probe` worker**: `lyrics_lab/.venv` (`faster-whisper small`); `sync_verify.py` -> `scripts/sync_probe_worker.py` (`--batch` or `--serve` JSONL, `timeout=1800s`).
 - **Audio / Fingerprinting**: bundled `imageio-ffmpeg` (avoids `libmpg123` MP3 crash); Chromaprint `fpcalc` via `FPCALC` env var (`metadata.py:102`).
 
 | `dad_config.json` Key | Purpose / Rule |
@@ -26,7 +27,7 @@ Sources: `dadtool/{paths,gamestate,writer,tracker,lyrics,metadata,analyzer,backu
 - **Version & canary gate** (`writer.py:23-34,114-155`): `preflight()` blocks writes if live `buildid` != `version_baseline.steam_build_id` or `Overkill (Acoustic Version) - Colin Hay/Meta.json` fails `REQUIRED_KEYS` checks (`CANARY_SONG`). On patch: `revalidate` -> A/B test -> update `version_baseline` -> `restore`.
 - **Backups** (`backup.py:21-48`): `backup_saved()` copies entire `Saved` tree to `backups/saved_<ts>/` and checks `(file_count, total_bytes)` match. Never prune across game versions.
 - **Startup-only load**: Game reads `ImportedSongs`, `Playlists`, `UserChallenges`, `.lrc` once at launch — full restart required after writes.
-- **Caches (`cache/`)**: `analysis_cache.json` keyed by `src:<originalAudioFileHash>` (fallback `ogg:<sha256[:32]>`) invalidated on `game_build_id`, `FORMAT.md` SHA-256[:16], or `ANALYZER_VERSION=10` (`analyzer.py:28`); `beat_cache.json` (~1.7 MB) keyed by `Audio.ogg` SHA-256[:24]; `lyrics_ost_asr.json` caches OST/FMOD ASR.
+- **Caches (`cache/`)**: `analysis_cache.json` keyed by `src:<originalAudioFileHash>` (fallback `ogg:<sha256[:32]>`) invalidated on `game_build_id`, `FORMAT.md` SHA-256[:16], or `ANALYZER_VERSION=10` (`analyzer.py:28`); `beat_cache.json` (~1.7 MB, coalesced flush in `beat_session`) keyed by `Audio.ogg` SHA-256[:24]; `challenge_profiles.json` keyed by folder + `Audio.ogg` `(size, mtime_ns)`; `lyrics_ost_asr.json` caches OST/FMOD ASR.
 
 ## 3. Windows, Network & Operational Hazards
 - **Subprocess encoding**: Pass `encoding="utf-8", errors="replace"` on all `subprocess.run` calls (cp1252 crashes on non-ASCII paths).

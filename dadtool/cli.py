@@ -126,7 +126,7 @@ def cmd_write(args) -> None:
 
 
 def cmd_batch(args) -> None:
-    from . import analyzer, backup, cache as cm, meta, overrides as om, writer
+    from . import analyzer, backup, cache as cm, meta, overrides as om, tracker, writer
     base = paths.imported_songs_dir()
     songs = paths.imported_songs()
     if args.limit:
@@ -147,41 +147,42 @@ def cmd_batch(args) -> None:
     ov_all = om.load()
     flagged, n_cached, n_fresh, n_skip, n_ok, n_fail = [], 0, 0, 0, 0, 0
 
-    for song in songs:
-        b = base / song
-        meta_dict, _ = meta.read_meta(b / "Meta.json")
-        ov = {} if args.no_overrides else om.for_song(song, ov_all)
-        if ov.get("skip"):
-            n_skip += 1
-            print(f"   SKIP {song[:46]}")
-            continue
-        key = cm.key_for(meta_dict, b / "Audio.ogg")
-        entry = cm.get(cache, key)
-        if cm.fresh(entry, build, fmt, analyzer.ANALYZER_VERSION) and not args.force:
-            ad, src = entry["analysis"], "cache"
-            n_cached += 1
-        else:
-            ad = analyzer.analyze(str(b / "Audio.ogg")).to_dict()
-            cm.put(cache, key, song, ad, build, fmt, analyzer.ANALYZER_VERSION)
-            src = "fresh"
-            n_fresh += 1
-        risky = ad["consistency"] == "VARIABLE" or ad["confidence"] < 0.5 or ad.get("above_200_warning")
-        if risky:
-            flagged.append(song)
-        tag = "*" if risky else " "
-        res_obj = analyzer.AnalysisResult.from_dict(ad)
-        if args.dry_run:
-            new = writer.build_meta(meta_dict, res_obj, ov)
-            print(f" {tag}DRY  {song[:42]:42} {str(meta_dict.get('tempo')):>8}->{str(new['tempo']):<8} "
-                  f"off {new['beatOffset']:>4} conf {ad['confidence']:.2f} {ad['consistency'][:4]} [{src}]")
-        else:
-            if src == "fresh":
-                _refuse_if_running("; stopping batch")
-            res = writer.write_song(song, res_obj, ov, do_backup=False, run_preflight=False)
-            n_ok += int(res["verified"])
-            n_fail += int(not res["verified"])
-            print(f" {tag}{'OK ' if res['verified'] else 'FAIL'} {song[:42]:42} tempo {str(res['written']['tempo']):>8} "
-                  f"off {res['written']['beatOffset']:>4} conf {ad['confidence']:.2f} {ad['consistency'][:4]} [{src}]")
+    with tracker.beat_session():
+        for song in songs:
+            b = base / song
+            meta_dict, _ = meta.read_meta(b / "Meta.json")
+            ov = {} if args.no_overrides else om.for_song(song, ov_all)
+            if ov.get("skip"):
+                n_skip += 1
+                print(f"   SKIP {song[:46]}")
+                continue
+            key = cm.key_for(meta_dict, b / "Audio.ogg")
+            entry = cm.get(cache, key)
+            if cm.fresh(entry, build, fmt, analyzer.ANALYZER_VERSION) and not args.force:
+                ad, src = entry["analysis"], "cache"
+                n_cached += 1
+            else:
+                ad = analyzer.analyze(str(b / "Audio.ogg")).to_dict()
+                cm.put(cache, key, song, ad, build, fmt, analyzer.ANALYZER_VERSION)
+                src = "fresh"
+                n_fresh += 1
+            risky = ad["consistency"] == "VARIABLE" or ad["confidence"] < 0.5 or ad.get("above_200_warning")
+            if risky:
+                flagged.append(song)
+            tag = "*" if risky else " "
+            res_obj = analyzer.AnalysisResult.from_dict(ad)
+            if args.dry_run:
+                new = writer.build_meta(meta_dict, res_obj, ov)
+                print(f" {tag}DRY  {song[:42]:42} {str(meta_dict.get('tempo')):>8}->{str(new['tempo']):<8} "
+                      f"off {new['beatOffset']:>4} conf {ad['confidence']:.2f} {ad['consistency'][:4]} [{src}]")
+            else:
+                if src == "fresh":
+                    _refuse_if_running("; stopping batch")
+                res = writer.write_song(song, res_obj, ov, do_backup=False, run_preflight=False)
+                n_ok += int(res["verified"])
+                n_fail += int(not res["verified"])
+                print(f" {tag}{'OK ' if res['verified'] else 'FAIL'} {song[:42]:42} tempo {str(res['written']['tempo']):>8} "
+                      f"off {res['written']['beatOffset']:>4} conf {ad['confidence']:.2f} {ad['consistency'][:4]} [{src}]")
     cm.save(cache)
     tail = "" if args.dry_run else f" written={n_ok} failed={n_fail}"
     print(f"\nfresh={n_fresh} cached={n_cached} skipped={n_skip}{tail}")
@@ -737,9 +738,10 @@ def cmd_challenge_sync(args) -> None:
     print(f"{len(plans)} song(s) -> auto challenges" +
           (f"; would purge {len(existing_auto)} existing 'Auto - ' challenge(s) (hand-made ones untouched)" if args.purge else ""))
     if args.dry_run:
-        for folder, name in plans[: (args.limit or 15)]:
-            ch, pl = challenge.build_challenge(folder, name, args.difficulty)
-            print(f"  {name[:40]:40} {len(ch['enemyWaves'])}w {pl['n_boss']}boss  {pl['arena'].split('.')[-1]:14} mods={pl['mods'] or '-'}")
+        with challenge.profile_session():
+            for folder, name in plans[: (args.limit or 15)]:
+                ch, pl = challenge.build_challenge(folder, name, args.difficulty)
+                print(f"  {name[:40]:40} {len(ch['enemyWaves'])}w {pl['n_boss']}boss  {pl['arena'].split('.')[-1]:14} mods={pl['mods'] or '-'}")
         if len(plans) > (args.limit or 15):
             print(f"  ... (+{len(plans) - (args.limit or 15)} more)")
         print("\ndry-run: nothing written")
@@ -751,15 +753,16 @@ def cmd_challenge_sync(args) -> None:
             shutil.rmtree(uc / nm, ignore_errors=True)
         print(f"purged {len(existing_auto)} existing auto challenge(s)")
     ok = fail = 0
-    for folder, name in plans:
-        try:
-            ch, _ = challenge.build_challenge(folder, name, args.difficulty)
-            res = challenge.write_challenge(name, ch, do_backup=False, allow_running=True)
-            ok += int(res["verified"])
-            fail += int(not res["verified"])
-        except Exception as e:  # noqa: BLE001
-            fail += 1
-            print(f"  FAIL {name[:38]}: {e}")
+    with challenge.profile_session():
+        for folder, name in plans:
+            try:
+                ch, _ = challenge.build_challenge(folder, name, args.difficulty)
+                res = challenge.write_challenge(name, ch, do_backup=False, allow_running=True)
+                ok += int(res["verified"])
+                fail += int(not res["verified"])
+            except Exception as e:  # noqa: BLE001
+                fail += 1
+                print(f"  FAIL {name[:38]}: {e}")
     print(f"\nwrote {ok}, failed {fail}. Restart the game to see them in the Challenges tab.")
 
 
@@ -864,26 +867,34 @@ def cmd_lyrics(args) -> None:
             print("\ndry-run: nothing written")
             return
         _refuse_if_running(" — close it first")
+        import contextlib
+
         ok = miss = fail = 0
-        for i, folder in enumerate(todo, 1):
-            if gamestate.is_game_running():  # re-check each song: a long batch must never write while the game is up
-                print(f"  game launched - stopping after {i - 1} done (re-run --all to resume; finished songs skip)")
-                break
-            try:
-                r = lyrics.generate(folder, reference=args.reference, timing=args.timing,
-                                    model=args.model, out_dir=args.out, allow_running=True,
-                                    transliterate=args.romaji,
-                                    verify_sync=(False if args.no_verify_sync else None))
-                if r.get("instrumental"):
-                    miss += 1
-                    print(f"  [{i}/{len(todo)}] MISS {folder[:48]}")
-                else:
-                    ok += 1
-                    print(f"  [{i}/{len(todo)}] OK   {folder[:48]} "
-                          f"({r['lines']}L {r.get('source')}, {r.get('corrected', 0)} fix)")
-            except Exception as e:  # noqa: BLE001
-                fail += 1
-                print(f"  [{i}/{len(todo)}] FAIL {folder[:48]}: {str(e)[:80]}")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(lyrics.worker_session())
+            if not args.no_verify_sync and args.reference != "off":
+                from . import sync_verify
+
+                stack.enter_context(sync_verify.probe_session())
+            for i, folder in enumerate(todo, 1):
+                if gamestate.is_game_running():  # re-check each song: a long batch must never write while the game is up
+                    print(f"  game launched - stopping after {i - 1} done (re-run --all to resume; finished songs skip)")
+                    break
+                try:
+                    r = lyrics.generate(folder, reference=args.reference, timing=args.timing,
+                                        model=args.model, out_dir=args.out, allow_running=True,
+                                        transliterate=args.romaji,
+                                        verify_sync=(False if args.no_verify_sync else None))
+                    if r.get("instrumental"):
+                        miss += 1
+                        print(f"  [{i}/{len(todo)}] MISS {folder[:48]}")
+                    else:
+                        ok += 1
+                        print(f"  [{i}/{len(todo)}] OK   {folder[:48]} "
+                              f"({r['lines']}L {r.get('source')}, {r.get('corrected', 0)} fix)")
+                except Exception as e:  # noqa: BLE001
+                    fail += 1
+                    print(f"  [{i}/{len(todo)}] FAIL {folder[:48]}: {str(e)[:80]}")
         print(f"\nlyrics: {ok} written, {miss} instrumental(.miss), {fail} failed -> {out}")
         print("DRAFTS (ASR mishears) - proof the .txt files. Restart the game to load them.")
         return

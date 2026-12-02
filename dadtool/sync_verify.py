@@ -12,7 +12,9 @@ faster-whisper ``small`` word-timestamp probes in game-time coordinates
 
 from __future__ import annotations
 
+import contextvars
 import difflib
+import functools
 import json
 import os
 import re
@@ -24,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from . import lyrics, paths
+from . import lyrics, paths, worker
 
 SYNC_OK_MAX_SHIFT = 0.65
 MAX_LINEAR_DRIFT = 1.50
@@ -33,13 +35,41 @@ DISSENT_WINDOW_DRIFT = 2.00
 CLUSTER_RADIUS = 1.50
 
 PROBE_WORKER = paths.REPO_ROOT / "scripts" / "sync_probe_worker.py"
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
+_PROBE_SESSION: contextvars.ContextVar[worker.JsonlWorkerSession | None] = contextvars.ContextVar(
+    "dadtool_probe_session", default=None,
+)
+
+
+@functools.lru_cache(maxsize=4096)
+def _norm_words_cached(text: str) -> tuple[str, ...]:
+    if not text:
+        return ()
+    t = text if text.isascii() else lyrics.transliterate_line(text)
+    return tuple(_NON_ALNUM_RE.sub(" ", t.lower()).split())
 
 
 def norm_words(text: str) -> list[str]:
     """Transliterate and normalize text into lowercase ASCII alphanumeric tokens."""
-    t = lyrics.transliterate_line(text or "")
-    t = re.sub(r"[^a-z0-9\s]", " ", t.lower())
-    return [w for w in t.split() if w]
+    return list(_norm_words_cached(text or ""))
+
+
+def _probe_worker_env(model: str, threads: int | None) -> tuple[str, int]:
+    py = lyrics._lrcgen_python()
+    if not py or not PROBE_WORKER.exists():
+        raise RuntimeError(
+            "sync probe unavailable: set 'lrcgen_python' in dad_config.json "
+            "and ensure scripts/sync_probe_worker.py exists"
+        )
+    eff_threads = threads or int(
+        lyrics._cfg().get("lyrics_threads") or min(12, max(4, (os.cpu_count() or 8) // 2))
+    )
+    return py, eff_threads
+
+
+def probe_session(*, timeout: int = 1800):
+    """Context manager reusing one persistent ``sync_probe_worker.py --serve`` process."""
+    return worker.active_session(_PROBE_SESSION, name="sync_probe", default_timeout=timeout)
 
 
 def probe_tracks(
@@ -53,13 +83,7 @@ def probe_tracks(
     """Run batch zero-trust audio probes once using a shared worker process."""
     if not jobs:
         return {}
-    py = lyrics._lrcgen_python()
-    if not py or not PROBE_WORKER.exists():
-        raise RuntimeError(
-            "sync probe unavailable: set 'lrcgen_python' in dad_config.json "
-            "and ensure scripts/sync_probe_worker.py exists"
-        )
-    threads = threads or int(lyrics._cfg().get("lyrics_threads") or min(12, max(4, (os.cpu_count() or 8) // 2)))
+    py, threads = _probe_worker_env(model, threads)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", encoding="utf-8", delete=False) as tf:
         tmp_path = Path(tf.name)
@@ -127,6 +151,28 @@ def probe_tracks(
 
 def probe_one(audio: Path, start_off: float = 0.0, end_off: float = 0.0, *, model: str = "small") -> dict:
     """Probe a single audio file and return its game-time word windows."""
+    sess = _PROBE_SESSION.get()
+    if sess is not None:
+        py, threads = _probe_worker_env(model, None)
+        cmd = [
+            py,
+            str(PROBE_WORKER),
+            "--serve",
+            "--model",
+            model,
+            "--models-dir",
+            str(lyrics.MODELS_DIR),
+            "--threads",
+            str(threads),
+        ]
+        out = sess.request(
+            cmd,
+            {"id": "one", "audio": str(audio), "start_off": float(start_off), "end_off": float(end_off)},
+        )
+        if out.get("error"):
+            raise RuntimeError(f"sync probe failed: {out['error']}")
+        return out
+
     res = probe_tracks(
         [{"id": "one", "audio": str(audio), "start_off": float(start_off), "end_off": float(end_off)}],
         model=model,
@@ -137,6 +183,27 @@ def probe_one(audio: Path, start_off: float = 0.0, end_off: float = 0.0, *, mode
     return out
 
 
+def _prep_lrc_lines(
+    lrc_lines: list[dict],
+    *,
+    skip_zeros: bool,
+) -> list[tuple[int, float, str, tuple[str, ...], frozenset[str], str]]:
+    prepped: list[tuple[int, float, str, tuple[str, ...], frozenset[str], str]] = []
+    for li, ln in enumerate(lrc_lines):
+        lt = float(ln["t"])
+        if skip_zeros and lt <= 0.01:
+            continue
+        raw_text = ln.get("text") or ""
+        ltoks = _norm_words_cached(raw_text)
+        if len(ltoks) < 2:
+            continue
+        l_str = " ".join(ltoks)
+        if len(l_str) < 6:
+            continue
+        prepped.append((li, lt, raw_text, ltoks, frozenset(ltoks), l_str))
+    return prepped
+
+
 def _match_window(
     wi: int,
     win_words: list[dict],
@@ -144,62 +211,77 @@ def _match_window(
     *,
     skip_zeros: bool,
     max_shift: float = 45.0,
+    _prepped: list[tuple[int, float, str, tuple[str, ...], frozenset[str], str]] | None = None,
 ) -> tuple[int, list[tuple]]:
     """Match LRC lines against one probe window's normalized word stream."""
-    conf_words = sum(
-        1 for w in win_words if float(w.get("p", 0.0)) >= 0.50 and norm_words(w.get("w") or "")
-    )
+    conf_words = 0
     w_toks: list[tuple[float, str, float]] = []
     for w in win_words:
-        for tok in norm_words(w.get("w") or ""):
-            w_toks.append((float(w["t"]), tok, float(w.get("p", 0.5))))
+        toks = _norm_words_cached(w.get("w") or "")
+        if not toks:
+            continue
+        if float(w.get("p", 0.0)) >= 0.50:
+            conf_words += 1
+        wt = float(w["t"])
+        prob = float(w.get("p", 0.5))
+        for tok in toks:
+            w_toks.append((wt, tok, prob))
     if len(w_toks) < 3:
         return conf_words, []
 
     win_t0 = w_toks[0][0]
     win_t1 = w_toks[-1][0]
     w_strs = [x[1] for x in w_toks]
+    n_w = len(w_strs)
+    pref_len = [0] * (n_w + 1)
+    for idx, ws in enumerate(w_strs):
+        pref_len[idx + 1] = pref_len[idx] + len(ws)
+
+    prepped = _prepped if _prepped is not None else _prep_lrc_lines(lrc_lines, skip_zeros=skip_zeros)
+    head_cache: dict[tuple[str, str], float] = {}
 
     votes: list[tuple] = []
-    for li, ln in enumerate(lrc_lines):
-        lt = float(ln["t"])
-        if skip_zeros and lt <= 0.01:
-            continue
+    for li, lt, raw_text, ltoks, ltok_set, l_str in prepped:
         if lt < (win_t0 - max_shift) or lt > (win_t1 + max_shift):
             continue
-        ltoks = norm_words(ln.get("text") or "")
-        if len(ltoks) < 2:
-            continue
-        l_str = " ".join(ltoks)
-        if len(l_str) < 6:
-            continue
         n = len(ltoks)
+        l_str_len = len(l_str)
+        max_len_diff = max(8, 0.55 * l_str_len)
+        ltok0 = ltoks[0]
 
         li_hits: list[tuple[float, float, str]] = []
-        for i in range(len(w_strs)):
-            if i + 2 > len(w_strs):
-                break
-            sub_slice = w_strs[i : min(len(w_strs), i + n + 1)]
-            if not any(tok in sub_slice for tok in ltoks):
-                if difflib.SequenceMatcher(None, ltoks[0], w_strs[i]).ratio() < 0.55:
+        for i in range(n_w - 1):
+            w_i = w_strs[i]
+            if not any(w in ltok_set for w in w_strs[i : min(n_w, i + n + 1)]):
+                h_key = (ltok0, w_i)
+                h_sim = head_cache.get(h_key)
+                if h_sim is None:
+                    h_sim = difflib.SequenceMatcher(None, ltok0, w_i).ratio()
+                    head_cache[h_key] = h_sim
+                if h_sim < 0.55:
                     continue
 
             best_here = None
+            t_i = w_toks[i][0]
             for span_len in (n, n - 1, n + 1, n - 2, n + 2):
-                if span_len < 2 or i + span_len > len(w_strs):
+                if span_len < 2 or i + span_len > n_w:
                     continue
-                sub = w_strs[i : i + span_len]
-                sub_str = " ".join(sub)
-                if abs(len(sub_str) - len(l_str)) > max(8, 0.55 * len(l_str)):
+                if (w_toks[i + span_len - 1][0] - t_i) > 14.0:
                     continue
-                if (w_toks[i + span_len - 1][0] - w_toks[i][0]) > 14.0:
+                sub_len = pref_len[i + span_len] - pref_len[i] + span_len - 1
+                if abs(sub_len - l_str_len) > max_len_diff:
                     continue
+                sub_str = " ".join(w_strs[i : i + span_len])
                 ratio = difflib.SequenceMatcher(None, l_str, sub_str).ratio()
                 if ratio >= 0.58:
-                    head_sim = difflib.SequenceMatcher(None, ltoks[0], sub[0]).ratio()
+                    h_key = (ltok0, w_i)
+                    head_sim = head_cache.get(h_key)
+                    if head_sim is None:
+                        head_sim = difflib.SequenceMatcher(None, ltok0, w_i).ratio()
+                        head_cache[h_key] = head_sim
                     score = ratio * 0.8 + head_sim * 0.2
                     if best_here is None or score > best_here[0]:
-                        best_here = (score, w_toks[i][0], sub_str)
+                        best_here = (score, t_i, sub_str)
             if best_here is not None:
                 li_hits.append(best_here)
 
@@ -212,7 +294,7 @@ def _match_window(
                 if len(kept_hits) >= 3:
                     break
         for score, act_t, sub_str in kept_hits:
-            votes.append((wi, round(act_t - lt, 2), round(score, 3), li, lt, act_t, ln.get("text") or "", sub_str))
+            votes.append((wi, round(act_t - lt, 2), round(score, 3), li, lt, act_t, raw_text, sub_str))
 
     return conf_words, votes
 
@@ -267,13 +349,21 @@ def evaluate_sync(
         }
 
     skip_zeros = clamped_zeros >= 2
+    prepped_lines = _prep_lrc_lines(lrc_lines, skip_zeros=skip_zeros)
     windows = probe.get("windows") or []
     all_votes: list[tuple] = []
     per_win_votes: dict[int, list[tuple]] = {}
     conf_words_per_win: list[int] = []
 
     for wi, wd in enumerate(windows):
-        cw, vs = _match_window(wi, wd.get("words") or [], lrc_lines, skip_zeros=skip_zeros, max_shift=max_shift)
+        cw, vs = _match_window(
+            wi,
+            wd.get("words") or [],
+            lrc_lines,
+            skip_zeros=skip_zeros,
+            max_shift=max_shift,
+            _prepped=prepped_lines,
+        )
         conf_words_per_win.append(cw)
         per_win_votes[wi] = vs
         all_votes.extend(vs)
