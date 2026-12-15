@@ -229,6 +229,10 @@ def reimport(source_path, folder, *, do_backup: bool = True,
         "originalAudioFileHash": paths.md5_file(source_path),        # NEW audio
         "originalAudioFilePath": str(source_path).replace("\\", "/"),
     }
+    # Preserve optional UE 5.8.4+ metadata keys when present on the existing Meta.json
+    for key in ("analyseResult", "beatTracks"):
+        if key in old:
+            base_meta[key] = old[key]
     new = writer.build_meta(base_meta, result, overrides=None)
     meta.write_meta(dest / "Meta.json", new, "utf-8")
 

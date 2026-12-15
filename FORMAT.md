@@ -5,9 +5,9 @@
 > change (see bottom).
 
 ## Game version this was validated against
-- Steam appid `3404260`, build id `23778631` (UPDATE 1 patch)
-- Exe file version `++brainjar+release-CL-29112`
-- Validated 2026-06-17
+- Steam appid `3404260`, build id `27311835` (UE `5.8.4` upgrade; prior `23778631` / `CL-29112`, `26577163` / `CL-35298`)
+- Exe file version `++brainjar+release-CL-37209`
+- Validated 2026-12-15
 
 ## Where beat-sync data lives  (CONFIRMED)
 - Per-song sidecar: `<Saved>\ImportedSongs\<uEAssetName>\Meta.json`
@@ -66,6 +66,8 @@ survived a subsequent in-game edit + save. So:
 | `uEAssetName` | string | = song folder name | |
 | `originalAudioFileHash` | md5 hex | hash of the ORIGINAL source file | **stable cache key.** Not the hash of `Audio.ogg`. |
 | `originalAudioFilePath` | string | source path at import (forward slashes) | |
+| `analyseResult` | object (optional) | UE `5.8.4+` built-in editor analysis payload | Appended on UE `5.8.4` editor save; optional on existing songs, preserved on rewrites. |
+| `beatTracks` | array (optional) | UE `5.8.4+` beat-track list (`[]`) | Appended on UE `5.8.4` editor save; optional on existing songs, preserved on rewrites. |
 
 ### beatOffset model for the writer
 The grid has a beat at `t = beatOffset/1000` seconds, repeating every
