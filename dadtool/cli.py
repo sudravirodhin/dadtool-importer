@@ -655,21 +655,57 @@ def cmd_playlist_auto(args) -> None:
     print(f"\nwrote {ok}/{len(plans)} playlist(s). Restart the game to see them.")
 
 
+def _resolve_seed(args) -> int:
+    if getattr(args, "reseed", False):
+        import random as _rand
+
+        s = _rand.SystemRandom().randint(1, 2**31 - 1)
+        print(f"reseed: using seed={s}")
+        return s
+    return int(getattr(args, "seed", 0) or 0)
+
+
+def _format_swap_short(swap: dict) -> str:
+    modes = swap.get("enabledSwapModes") or []
+    if not modes:
+        return "off"
+    if "OnEnemyKills" in modes:
+        kills = swap.get("arenaSwapExposedProperties", {}).get("requiredEnemyKills", 0)
+        return f"OnKills({kills})"
+    if "PlayerAction" in modes:
+        return "Player(" + "/".join(swap.get("enabledSwapPlayerActions") or []) + ")"
+    return "+".join(modes)
+
+
 def cmd_challenge_plan(args) -> None:
     from . import challenge
+
+    seed = _resolve_seed(args)
     folder = _resolve_song(args.song, warn_multiple=True)
-    pl = challenge.plan(challenge.profile(folder), args.difficulty)
+    pl = challenge.plan(challenge.profile(folder), args.difficulty, seed=seed)
+    n = pl["norms"]
+    boss_str = ", ".join(b.removesuffix("Boss").split(".")[-1] for b in pl["bosses"]) if pl["bosses"] else "none (Bouncer finale)"
     print(f"\n{pl['name']}  |  {pl['tempo']:.0f} BPM (x{pl['tempo_factor']} tempo factor)  |  "
-          f"song {pl['song_s']:.0f}s  |  intensity {pl['overall_intensity']}  |  diff scale x{pl['scale']}")
+          f"song {pl['song_s']:.0f}s  |  diff scale x{pl['scale']}  |  seed={seed}")
+    print(f"  vibe: drive={n['drive']:.2f} energy={n['energy']:.2f} bright={n['brightness']:.2f} contrast={n['contrast']:.2f} tempo_n={n['tempo']:.2f}")
+    print(f"  stage: {pl['arena_label']} (Palette {pl['color_index'] + 1}) [{pl['idol']}]  |  "
+          f"boss: {boss_str}  |  swap: {_format_swap_short(pl['arena_swap'])}")
     print(f"{len(pl['waves'])} waves (incl. {challenge.LEEWAY_WAVES} leeway); "
-          f"est. optimal clear {pl['est_total_s']:.0f}s vs song {pl['song_s']:.0f}s\n")
-    print(f"  {'#':>2} {'@s':>4} {'inten':>5}  {'enemies':<20} {'wt':>5} {'clear':>6}")
+          f"pre-boss clear {pl['pre_boss_clear_s']:.0f}s (~{100 * pl['pre_boss_clear_s'] / pl['song_s']:.0f}%), "
+          f"est. total {pl['est_total_s']:.0f}s vs song {pl['song_s']:.0f}s\n")
+    print(f"  {'#':>2} {'@s':>4} {'inten':>5}  {'archetype':<17} {'enemies':<28} {'wt':>5} {'clear':>6}")
     for w in pl["waves"]:
-        comp = f"{w['regular']} reg" + (f" + {w['bouncer']} Bouncer" if w["bouncer"] else "")
-        print(f"  {w['i']:>2} {w['at']:>4} {w['intensity']:>5}  {comp:<20} {w['weight']:>5} "
+        comp = f"{w['regular']} reg"
+        if w.get("elite"):
+            comp += f" + {w['elite']} Elite"
+        if w["bouncer"]:
+            comp += f" + {w['bouncer']} Bnc"
+        if w.get("bosses"):
+            comp += f" + {len(w['bosses'])} Boss"
+        print(f"  {w['i']:>2} {w['at']:>4} {w['intensity']:>5}  {w['archetype']:<17} {comp:<28} {w['weight']:>5} "
               f"{w['clear_s']:>5.0f}s{'  (leeway)' if w['leeway'] else ''}")
-    print(f"\n  suggested modifiers: {', '.join(pl['mods']) or '(none)'}")
-    print("  NOTE: planner only (nothing written). BASE_CLEAR_S is a placeholder until one playtest calibrates it.")
+    print(f"\n  modifiers: {', '.join(pl['mods']) or '(none)'}")
+    print("  NOTE: planner only (nothing written).")
 
 
 def _resolve_song(term: str, *, warn_multiple: bool = False) -> str:
@@ -697,19 +733,44 @@ def _boss_mode(args):
     return "force" if getattr(args, "boss", False) else ("none" if getattr(args, "no_boss", False) else "auto")
 
 
+def _wave_entries(w: dict) -> list[tuple[str, int]]:
+    if "nPCs" in w:
+        return [
+            (e["nPCRowHandle"]["rowName"], int(e.get("spawnCount", 0)))
+            for e in w["nPCs"]
+            if e.get("spawnCount", 0) > 0
+        ]
+    return [
+        (k.split(".")[-1].rstrip(chr(34) + ")"), int(v))
+        for k, v in w.get("nPCCounts", {}).items()
+        if v > 0
+    ]
+
+
+def _has_pattern(w: dict) -> bool:
+    pd = w.get("patternData")
+    return isinstance(pd, str) and pd not in ("", "None")
+
+
 def cmd_challenge_generate(args) -> None:
     from . import challenge, meta
+
+    seed = _resolve_seed(args)
     folder = _resolve_song(args.song)
     sm, _ = meta.read_meta(paths.imported_songs_dir() / folder / "Meta.json")
     name = args.name or challenge.auto_name(sm.get("songName", folder))
-    ch, pl = challenge.build_challenge(folder, name, args.difficulty, args.arena, _boss_mode(args))
-    total = sum(c for w in ch["enemyWaves"] for c in w["nPCCounts"].values())
-    print(f"\n{name!r}  ->  {len(ch['enemyWaves'])} waves, ~{total} enemies, {pl['n_boss']} boss(es)")
-    print(f"  arena {pl['arena'].split('.')[-1]}  |  obj WinOnSongEnd  |  mods {pl['mods'] or '(none)'}")
-    print(f"  song {pl['song_s']:.0f}s, est. clear {pl['est_total_s']:.0f}s (+boss time), incl. 2 leeway")
+    ch, pl = challenge.build_challenge(folder, name, args.difficulty, args.arena, _boss_mode(args), seed=seed)
+    total = sum(cnt for w in ch["enemyWaves"] for _, cnt in _wave_entries(w))
+    pat_cnt = sum(1 for w in ch["enemyWaves"] if _has_pattern(w))
+    boss_str = ", ".join(b.removesuffix("Boss").split(".")[-1] for b in pl["bosses"]) if pl["bosses"] else "none"
+    print(f"\n{name!r}  ->  {len(ch['enemyWaves'])} waves ({pat_cnt} patterned), ~{total} enemies, boss={boss_str}")
+    print(f"  arena: {pl['arena_label']} (Palette {pl['color_index'] + 1})  |  mods: {pl['mods'] or '(none)'}  |  swap: {_format_swap_short(pl['arena_swap'])}")
+    print(f"  desc : {ch.get('description', '')}")
+    print(f"  song {pl['song_s']:.0f}s, est. clear {pl['est_total_s']:.0f}s, incl. {challenge.LEEWAY_WAVES} leeway")
     for i, w in enumerate(ch["enemyWaves"], 1):
-        comp = ", ".join(f"{k.split('.')[-1].rstrip(chr(34) + ')')}x{v}" for k, v in w["nPCCounts"].items())
-        print(f"   wave {i:>2}: {comp}")
+        comp = ", ".join(f"{row}x{cnt}" for row, cnt in _wave_entries(w))
+        pat = " [arc]" if _has_pattern(w) else ""
+        print(f"   wave {i:>2}{pat}: {comp}")
     if args.dry_run:
         print("\ndry-run: nothing written")
         return
@@ -721,6 +782,8 @@ def cmd_challenge_generate(args) -> None:
 def cmd_challenge_sync(args) -> None:
     import shutil
     from . import backup, challenge, meta
+
+    seed = _resolve_seed(args)
     base = paths.imported_songs_dir()
     songs = paths.imported_songs()
     if not songs:
@@ -730,20 +793,30 @@ def cmd_challenge_sync(args) -> None:
     for folder in songs:
         try:
             sm, _ = meta.read_meta(base / folder / "Meta.json")
-            plans.append((folder, challenge.auto_name(sm.get("songName", folder))))
+            uid = int(sm.get("uniqueId") or 0)
+            plans.append((uid, folder, challenge.auto_name(sm.get("songName", folder))))
         except Exception:  # noqa: BLE001
             pass
+    plans.sort(key=lambda item: (item[0], item[1].lower(), item[1]))
+
     uc = paths.saved_dir() / "UserChallenges"
     existing_auto = [d.name for d in uc.glob("*") if d.is_dir() and d.name.startswith(challenge.AUTO_PREFIX)] if uc.exists() else []
-    print(f"{len(plans)} song(s) -> auto challenges" +
+    print(f"{len(plans)} song(s) -> auto challenges (seed={seed})" +
           (f"; would purge {len(existing_auto)} existing 'Auto - ' challenge(s) (hand-made ones untouched)" if args.purge else ""))
     if args.dry_run:
+        lim = args.limit or 15
         with challenge.profile_session():
-            for folder, name in plans[: (args.limit or 15)]:
-                ch, pl = challenge.build_challenge(folder, name, args.difficulty)
-                print(f"  {name[:40]:40} {len(ch['enemyWaves'])}w {pl['n_boss']}boss  {pl['arena'].split('.')[-1]:14} mods={pl['mods'] or '-'}")
-        if len(plans) > (args.limit or 15):
-            print(f"  ... (+{len(plans) - (args.limit or 15)} more)")
+            print(f"profiling {len(plans)} song(s)...", flush=True)
+            ctx = challenge.build_library_context([f for _, f, _ in plans])
+            for idx, (_uid, folder, name) in enumerate(plans):
+                ch, pl = challenge.build_challenge(folder, name, args.difficulty, seed=seed, library_context=ctx)
+                if idx < lim:
+                    boss_s = ",".join(b.removesuffix("Boss").split(".")[-1] for b in pl["bosses"]) if pl["bosses"] else "-"
+                    swap_s = _format_swap_short(pl["arena_swap"])
+                    arena_s = f"{pl['arena_label']}[P{pl['color_index'] + 1}]"
+                    print(f"  {name[:34]:34} {len(ch['enemyWaves']):2}w boss={boss_s:8} {arena_s:21} swap={swap_s:12} mods={','.join(pl['mods']) or '-'}")
+        if len(plans) > lim:
+            print(f"  ... (+{len(plans) - lim} more)")
         print("\ndry-run: nothing written")
         return
     _refuse_if_running(" — close it first")
@@ -754,9 +827,11 @@ def cmd_challenge_sync(args) -> None:
         print(f"purged {len(existing_auto)} existing auto challenge(s)")
     ok = fail = 0
     with challenge.profile_session():
-        for folder, name in plans:
+        print(f"profiling {len(plans)} song(s)...", flush=True)
+        ctx = challenge.build_library_context([f for _, f, _ in plans])
+        for _uid, folder, name in plans:
             try:
-                ch, _ = challenge.build_challenge(folder, name, args.difficulty)
+                ch, _ = challenge.build_challenge(folder, name, args.difficulty, seed=seed, library_context=ctx)
                 res = challenge.write_challenge(name, ch, do_backup=False, allow_running=True)
                 ok += int(res["verified"])
                 fail += int(not res["verified"])
@@ -1051,6 +1126,8 @@ def main(argv=None) -> None:
     cp = chsub.add_parser("plan", help="preview a wave/difficulty plan for a song (no write)")
     cp.add_argument("song")
     cp.add_argument("--difficulty", default="auto", choices=["auto", "easy", "normal", "hard"])
+    cp.add_argument("--seed", type=int, default=0, help="deterministic seed offset (default 0)")
+    cp.add_argument("--reseed", action="store_true", help="roll and display a fresh random seed")
     cp.set_defaults(func=cmd_challenge_plan)
     cg = chsub.add_parser("generate", aliases=["gen"], help="generate + write a Challenge for a song")
     cg.add_argument("song")
@@ -1059,11 +1136,15 @@ def main(argv=None) -> None:
     cg.add_argument("--arena", default=None, help="arena tag (default: picked by song vibe)")
     cg.add_argument("--boss", action="store_true", help="force extra stacked bosses")
     cg.add_argument("--no-boss", action="store_true", help="no bosses")
+    cg.add_argument("--seed", type=int, default=0, help="deterministic seed offset (default 0)")
+    cg.add_argument("--reseed", action="store_true", help="roll and display a fresh random seed")
     cg.add_argument("--dry-run", action="store_true")
     cg.set_defaults(func=cmd_challenge_generate)
     cs = chsub.add_parser("sync", help="generate auto challenges for the whole library")
     cs.add_argument("--difficulty", default="auto", choices=["auto", "easy", "normal", "hard"])
     cs.add_argument("--purge", action="store_true", help="delete existing 'Auto - ' challenges first")
+    cs.add_argument("--seed", type=int, default=0, help="deterministic seed offset (default 0)")
+    cs.add_argument("--reseed", action="store_true", help="roll and display a fresh random seed")
     cs.add_argument("--dry-run", action="store_true")
     cs.add_argument("--limit", type=int, default=0, help="dry-run preview rows (0 = 15)")
     cs.set_defaults(func=cmd_challenge_sync)

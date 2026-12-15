@@ -1,7 +1,16 @@
 {
-  "_README": "Challenge-authoring vocabulary harvested from the packed game content (Pagoda-Windows.ucas/.utoc) + the sample Test challenge. mods/enemyBlueprints/patternClasses/objectiveTypes are COMPLETE+CLEAN from the pak. enemyTags/arenaTags exact spellings are partly inferred (UE name-pool concatenation prevents clean binary extraction) — confirm the exact strings via one 'kitchen-sink' user challenge.",
+  "_README": "Challenge-authoring vocabulary harvested from UE 5.8.4 (CL-37209) live UE4SS reflection dump (cache/ue584_vocab_dump.txt), SaveGames, and TEST_TAGS/Meta.json native editor save (DT_IncursionDefs nPCs + empty {} patternData).",
 
-  "challengeMetaPath": "%LOCALAPPDATA%/Pagoda/Saved/UserChallenges/<name>/Meta.json (plain JSON)",
+  "challengeMetaPath": "%LOCALAPPDATA%/Pagoda/Saved/UserChallenges/<name>/Meta.json (plain UTF-8 or UTF-16LE+BOM JSON)",
+  "incursionDefsTable": "/Script/Engine.DataTable'/Game/Pagoda/Levels/Test/DT_IncursionDefs.DT_IncursionDefs'",
+  "incursionRowNames_confirmed": {
+    "grunts": ["Mosher", "Mosher_Goober", "Grunt", "Grunt_Goober", "Echo", "Echo_Fire"],
+    "guards": ["Baton", "Shield"],
+    "ranged": ["MagicalGirl", "DollClone"],
+    "elites": ["Echo_Elite", "Stardoll_Elite", "Phantom_Partner"],
+    "miniboss": ["BouncerBoss"],
+    "bosses": ["RebelBoss", "DollBoss", "ShredBoss", "ProphetBoss", "DancerBoss"]
+  },
 
   "enemyTags_confirmed": [
     "Entity.Character.Enemy.Grunt.Mosher",
@@ -17,25 +26,37 @@
     "Entity.Character.Enemy.Boss.BigDoll",
     "Entity.Character.Enemy.Boss.Prophet",
     "Entity.Character.Enemy.Boss.Rebel",
-    "Entity.Character.Enemy.Boss.Shred"
+    "Entity.Character.Enemy.Boss.Shred",
+    "Entity.Character.Enemy.Boss.Dancer"
   ],
-  "enemyTags_inferred_TOCONFIRM": [],
 
   "enemyBlueprints": [
     "BP_Enemy_Base", "BP_Enemy_Grunt_Base", "BP_Enemy_Mosher", "BP_Enemy_Mosher_Goober",
-    "BP_Enemy_Stan", "BP_Enemy_Stan_Goober", "BP_Enemy_Stan_Low", "BP_Enemy_Echo",
+    "BP_Enemy_Stan", "BP_Enemy_Stan_Goober", "BP_Enemy_Stan_Low", "BP_Enemy_Echo", "BP_Enemy_Echo_Fire",
     "BP_Enemy_Fanatic", "BP_Enemy_Guard_Baton", "BP_Enemy_Guard_Baton_Charged",
     "BP_Enemy_Guard_Baton_BlacklightMSS", "BP_Enemy_Guard_Baton_DodgeTutorial",
     "BP_Enemy_Guard_Shield", "BP_Enemy_Bouncer", "BP_Enemy_Homunculi",
     "BP_Enemy_MiniBoss_Base", "BP_Enemy_Boss_Base", "BP_Enemy_BigDoll", "BP_Enemy_Doll",
     "BP_Enemy_DollClone", "BP_Enemy_DollClone_Floating", "BP_Enemy_DollClone_Low",
-    "BP_Enemy_DollClone_Ranged", "BP_Enemy_Prophet", "BP_Enemy_Rebel", "BP_Enemy_Shred"
+    "BP_Enemy_DollClone_Ranged", "BP_Enemy_Prophet", "BP_Enemy_Rebel", "BP_Enemy_Shred", "BP_Enemy_Dancer"
   ],
   "enemyBlueprintPathFormat": "/Game/Pagoda/Characters/Enemies/<Name>/BP_Enemy_<Name>.BP_Enemy_<Name>_C",
 
   "patternClasses": ["PagodaArcPatternData", "PagodaBasePatternData"],
+  "emptyPatternData": {},
   "patternExample": "/Script/Pagoda.PagodaArcPatternData(Radius=100.000000,ArcAngleStartDegrees=0.000000,ArcAngleEndDegrees=360.000000,bSpawnRelativeToPlayer=False)",
+  "patternPresets": {
+    "Warmup": {},
+    "Groove": {},
+    "Swarm": "/Script/Pagoda.PagodaArcPatternData(Radius=140.000000,ArcAngleStartDegrees=0.000000,ArcAngleEndDegrees=360.000000,bSpawnRelativeToPlayer=True)",
+    "Guard Phalanx": "/Script/Pagoda.PagodaArcPatternData(Radius=125.000000,ArcAngleStartDegrees=-60.000000,ArcAngleEndDegrees=60.000000,bSpawnRelativeToPlayer=True)",
+    "Ranged Crossfire": "/Script/Pagoda.PagodaArcPatternData(Radius=185.000000,ArcAngleStartDegrees=0.000000,ArcAngleEndDegrees=360.000000,bSpawnRelativeToPlayer=True)",
+    "Bouncer Drop": "/Script/Pagoda.PagodaArcPatternData(Radius=130.000000,ArcAngleStartDegrees=-80.000000,ArcAngleEndDegrees=80.000000,bSpawnRelativeToPlayer=True)",
+    "Elite Mix": {},
+    "Finale": {}
+  },
 
+  "objectives_confirmed": ["PagodaObjectives.WinOnSongEnd"],
   "objectiveTypes_TOCONFIRM": [
     "PagodaObjectives.DefeatEnemies",
     "PagodaObjectives.WinOnSongEnd",
@@ -43,47 +64,113 @@
     "PagodaObjectives.PerformAbility"
   ],
 
-  "arenaTags_confirmed": ["Environment.Arena.Idol.Shred.Reactor"],
-  "arenaTags_inferred_TOCONFIRM": [
-    "Environment.Arena.Idol.Prophet.ColosseumHall",
-    "Environment.Arena.Idol.Prophet.ParkingLot",
-    "Environment.Arena.Idol.Prophet.RecordingStudio",
-    "Environment.Arena.Idol.Rebel.Platform"
+  "arenas_confirmed": [
+    {"tag": "Environment.Arena.Default", "label": "Default", "idol": "Custom", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Bubblepop", "label": "Bubblepop", "idol": "Custom", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.AstralWaters", "label": "Astral Waters", "idol": "Custom", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Beach", "label": "Beach", "idol": "Custom", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.TVRoom", "label": "TV Room", "idol": "Custom", "colorVariants": 1, "tier": "novelty"},
+    {"tag": "Environment.Arena.Halloween", "label": "Halloween", "idol": "Custom", "colorVariants": 2, "tier": "seasonal"},
+    {"tag": "Environment.Arena.Winter", "label": "Winter", "idol": "Custom", "colorVariants": 2, "tier": "seasonal"},
+    {"tag": "Environment.Arena.Idol.Doll.WaterArena", "label": "Dark Water", "idol": "Doll", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Doll.WaterArena.Day", "label": "Bright Lake", "idol": "Doll", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Doll.Planetarium", "label": "Planetarium", "idol": "Doll", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Prophet.RecordingStudio", "label": "Recording Studio", "idol": "Prophet", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Prophet.RecordingStudioGilded", "label": "Gilded Studio", "idol": "Prophet", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Prophet.ParkingLot", "label": "Parking Lot", "idol": "Prophet", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Prophet.ColosseumHall", "label": "Concert Hall", "idol": "Prophet", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Prophet.ColosseumArena.Phase3", "label": "Gold Coliseum", "idol": "Prophet", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Rebel.Platform", "label": "Subway Platform", "idol": "Rebel", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Rebel.Abstract", "label": "Abstract", "idol": "Rebel", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Shred.Reactor", "label": "Reactor", "idol": "Shred", "colorVariants": 3, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Shred.BrokenReactor", "label": "Broken Reactor", "idol": "Shred", "colorVariants": 3, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Dancer.Nightclub", "label": "Nightclub", "idol": "Dancer", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Dancer.Ashlands", "label": "Ashlands", "idol": "Dancer", "colorVariants": 2, "tier": "core"},
+    {"tag": "Environment.Arena.Idol.Dancer.Volcano", "label": "Volcano", "idol": "Dancer", "colorVariants": 2, "tier": "core"}
+  ],
+  "arenas_excluded_internal": [
+    "Environment.Arena.Greenscreen",
+    "Environment.Arena.Idol.Rebel.Tunnel",
+    "Environment.Arena.Idol.Doll.WaterPlanet",
+    "Environment.Arena.Idol.Doll.Abyss",
+    "Environment.Arena.Idol.Shred.Pathway",
+    "Environment.Arena.Idol.Shred.Catacombs",
+    "Environment.Arena.Idol.Shred.Pyramid",
+    "Environment.Arena.Idol.Prophet.Highway",
+    "Environment.Arena.Idol.Prophet.ColosseumArena.Phase2"
   ],
 
-  "mods": {
-    "help": [
-      "DA_DataMod_AddFeverBar", "DA_DataMod_AddMaxChainLightningAbility",
-      "DA_DataMod_AddMaxDropTheBaxe", "DA_DataMod_AddMaxShowStopperAbility",
-      "DA_DataMod_AddMaxSingularityAbility", "DA_DataMod_AddTakedownToken",
-      "DA_DataMod_ChainLightningActive", "DA_DataMod_GrantFollowup", "DA_DataMod_HeavyActive",
-      "DA_DataMod_IncreasedFeverRegen_50Percent", "DA_DataMod_IncreasedFeverRegen_75Percent",
-      "DA_DataMod_IncreasedHealthPickupChance_10Percent", "DA_DataMod_IncreasedHealthPickupChance_50Percent",
-      "DA_DataMod_IncreasedHealthPickupHealing_AddHalfHeart", "DA_DataMod_PlayerAddHeart",
-      "DA_DataMod_PlayerForceFocus", "DA_DataMod_PlayerForceFocus_Wide",
-      "DA_DataMod_PlayerHealHeartOnTowerFloorCleared", "DA_DataMod_PlayerHealthRegen",
-      "DA_DataMod_ShowStopperActive", "DA_DataMod_SingularityActive", "DA_DataMod_WindmillActive",
-      "DA_DataMod_FasterTakedownTokenRegen_10Percent", "DA_DataMod_FasterTakedownTokenRegen_50Percent",
-      "DA_DataMod_BassInvaderActive", "DA_DataMod_RemoveAllBossAbilities"
-    ],
-    "hinder": [
-      "DA_DataMod_BossIncreasedHealth", "DA_DataMod_DecreasedFeverRegen",
-      "DA_DataMod_DecreasedHealthPickupChance", "DA_DataMod_DecreasedHealthPickupHealing",
-      "DA_DataMod_Enemy10PercentArmor", "DA_DataMod_EnemyFullArmor", "DA_DataMod_EnemyIncreasedHealth",
-      "DA_DataMod_PlayerHalfHeartMaxDamage", "DA_DataMod_PlayerIncreaseIncomingDamage",
-      "DA_DataMod_PlayerNoFocus", "DA_DataMod_PlayerOneHitWonder", "DA_DataMod_RemoveFeverBar",
-      "DA_DataMod_RemoveFeverRush"
-    ],
-    "tempo": ["DA_DataMod_DoubleTime", "DA_DataMod_HalfTime"],
-    "bossChallenge": [
-      "DA_DataMod_Boss_Challenge_Base", "DA_DataMod_Boss_Challenge_Phase1",
-      "DA_DataMod_Boss_Challenge_Phase2", "DA_DataMod_Boss_Challenge_Phase3",
-      "DA_DataMod_Boss_Challenge_Doll", "DA_DataMod_Boss_Challenge_Doll_FourTour",
-      "DA_DataMod_Boss_Challenge_Doll_MatchMadeInHeaven", "DA_DataMod_Boss_Challenge_Shred",
-      "DA_DataMod_Boss_Challenge_UGC_Doll", "DA_DataMod_Boss_Challenge_UGC_Prophet",
-      "DA_DataMod_Boss_Challenge_UGC_Rebel", "DA_DataMod_Boss_Challenge_UGC_Shred",
-      "DA_DataMod_BossIncreasedHealth"
-    ]
+  "arenaSwap": {
+    "modes": ["Hotkey", "OnDamage", "OnEnemyKills", "OnWaveEnd", "PlayerAction", "RoundBased"],
+    "playerActions": ["DanceMove", "Finisher", "Flashback", "PerfectCounter", "Takedown"]
   },
-  "modPathFormat": "/Game/Pagoda/DataMod/<Help|Hinder>/<modName>.<modName>"
+
+  "modPaths_verified": {
+    "help": {
+      "AddFeverBar": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddFeverBar.DA_DataMod_AddFeverBar",
+      "AddMaxChainLightningAbility": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddMaxChainLightningAbility.DA_DataMod_AddMaxChainLightningAbility",
+      "AddMaxDropTheBaxe": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddMaxDropTheBaxe.DA_DataMod_AddMaxDropTheBaxe",
+      "AddMaxShowStopperAbility": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddMaxShowStopperAbility.DA_DataMod_AddMaxShowStopperAbility",
+      "AddMaxSingularityAbility": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddMaxSingularityAbility.DA_DataMod_AddMaxSingularityAbility",
+      "AddTakedownToken": "/Game/Pagoda/DataMod/Help/DA_DataMod_AddTakedownToken.DA_DataMod_AddTakedownToken",
+      "FasterTakedownTokenRegen_10Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_FasterTakedownTokenRegen_10Percent.DA_DataMod_FasterTakedownTokenRegen_10Percent",
+      "FasterTakedownTokenRegen_50Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_FasterTakedownTokenRegen_50Percent.DA_DataMod_FasterTakedownTokenRegen_50Percent",
+      "FasterTakedownTokenRegen_100Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_FasterTakedownTokenRegen_100Percent.DA_DataMod_FasterTakedownTokenRegen_100Percent",
+      "FasterTakedownTokenRegen_200Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_FasterTakedownTokenRegen_200Percent.DA_DataMod_FasterTakedownTokenRegen_200Percent",
+      "IncreasedFeverRegen_50Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedFeverRegen_50Percent.DA_DataMod_IncreasedFeverRegen_50Percent",
+      "IncreasedFeverRegen_75Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedFeverRegen_75Percent.DA_DataMod_IncreasedFeverRegen_75Percent",
+      "IncreasedFeverRegen_100Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedFeverRegen_100Percent.DA_DataMod_IncreasedFeverRegen_100Percent",
+      "IncreasedFeverRegen_200Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedFeverRegen_200Percent.DA_DataMod_IncreasedFeverRegen_200Percent",
+      "IncreasedHealthPickupChance_10Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedHealthPickupChance_10Percent.DA_DataMod_IncreasedHealthPickupChance_10Percent",
+      "IncreasedHealthPickupChance_50Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedHealthPickupChance_50Percent.DA_DataMod_IncreasedHealthPickupChance_50Percent",
+      "IncreasedHealthPickupHealing_AddHalfHeart": "/Game/Pagoda/DataMod/Help/DA_DataMod_IncreasedHealthPickupHealing_AddHalfHeart.DA_DataMod_IncreasedHealthPickupHealing_AddHalfHeart",
+      "PlayerAddHeart": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerAddHeart.DA_DataMod_PlayerAddHeart",
+      "PlayerDoubleDamage": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerDoubleDamage.DA_DataMod_PlayerDoubleDamage",
+      "PlayerForceFocus": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerForceFocus.DA_DataMod_PlayerForceFocus",
+      "PlayerForceFocus_Wide": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerForceFocus_Wide.DA_DataMod_PlayerForceFocus_Wide",
+      "PlayerHalfHeartMaxDamage": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerHalfHeartMaxDamage.DA_DataMod_PlayerHalfHeartMaxDamage",
+      "PlayerHealHeartOnTowerFloorCleared": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerHealHeartOnTowerFloorCleared.DA_DataMod_PlayerHealHeartOnTowerFloorCleared",
+      "PlayerHealthRegen": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerHealthRegen.DA_DataMod_PlayerHealthRegen",
+      "PlayerIncreasedOutgoingDamage": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerIncreasedOutgoingDamage.DA_DataMod_PlayerIncreasedOutgoingDamage",
+      "PlayerNoFocus": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerNoFocus.DA_DataMod_PlayerNoFocus",
+      "PlayerSetHearts": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerSetHearts.DA_DataMod_PlayerSetHearts",
+      "PlayerUnlimitedFever": "/Game/Pagoda/DataMod/Help/DA_DataMod_PlayerUnlimitedFever.DA_DataMod_PlayerUnlimitedFever",
+      "SetFeverBars": "/Game/Pagoda/DataMod/Help/DA_DataMod_SetFeverBars.DA_DataMod_SetFeverBars",
+      "SetTakedownTokens": "/Game/Pagoda/DataMod/Help/DA_DataMod_SetTakedownTokens.DA_DataMod_SetTakedownTokens",
+      "SlowerTakedownTokenRegen_25Percent": "/Game/Pagoda/DataMod/Help/DA_DataMod_SlowerTakedownTokenRegen_25Percent.DA_DataMod_SlowerTakedownTokenRegen_25Percent"
+    },
+    "hinder": {
+      "BassInvaderActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_BassInvaderActive.DA_DataMod_BassInvaderActive",
+      "BossIncreasedHealth": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_BossIncreasedHealth.DA_DataMod_BossIncreasedHealth",
+      "BouncerFullArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_BouncerFullArmor.DA_DataMod_BouncerFullArmor",
+      "ChainLightningActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_ChainLightningActive.DA_DataMod_ChainLightningActive",
+      "DecreasedFeverRegen": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_DecreasedFeverRegen.DA_DataMod_DecreasedFeverRegen",
+      "DecreasedHealthPickupChance": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_DecreasedHealthPickupChance.DA_DataMod_DecreasedHealthPickupChance",
+      "DecreasedHealthPickupHealing": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_DecreasedHealthPickupHealing.DA_DataMod_DecreasedHealthPickupHealing",
+      "DecreasedPerfectWindow": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_DecreasedPerfectWindow.DA_DataMod_DecreasedPerfectWindow",
+      "DoubleTime": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_DoubleTime.DA_DataMod_DoubleTime",
+      "EliteEcho": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_EliteEcho.DA_DataMod_EliteEcho",
+      "Enemy10PercentArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_Enemy10PercentArmor.DA_DataMod_Enemy10PercentArmor",
+      "EnemyFullArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_EnemyFullArmor.DA_DataMod_EnemyFullArmor",
+      "EnemyIncreasedHealth": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_EnemyIncreasedHealth.DA_DataMod_EnemyIncreasedHealth",
+      "FeverRushActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_FeverRushActive.DA_DataMod_FeverRushActive",
+      "GrantRangedAttackFollowup": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_GrantRangedAttackFollowup.DA_DataMod_GrantRangedAttackFollowup",
+      "GuardFullArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_GuardFullArmor.DA_DataMod_GuardFullArmor",
+      "HalfTime": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_HalfTime.DA_DataMod_HalfTime",
+      "HeavyActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_HeavyActive.DA_DataMod_HeavyActive",
+      "MosherFullArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_MosherFullArmor.DA_DataMod_MosherFullArmor",
+      "NoHealthPickups": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_NoHealthPickups.DA_DataMod_NoHealthPickups",
+      "PlayerDoubleIncomingDamage": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_PlayerDoubleIncomingDamage.DA_DataMod_PlayerDoubleIncomingDamage",
+      "PlayerIncreaseIncomingDamage": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_PlayerIncreaseIncomingDamage.DA_DataMod_PlayerIncreaseIncomingDamage",
+      "PlayerOneHitWonder": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_PlayerOneHitWonder.DA_DataMod_PlayerOneHitWonder",
+      "RemoveAllBossAbilities": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_RemoveAllBossAbilities.DA_DataMod_RemoveAllBossAbilities",
+      "RemoveFeverBar": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_RemoveFeverBar.DA_DataMod_RemoveFeverBar",
+      "RemoveFeverRush": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_RemoveFeverRush.DA_DataMod_RemoveFeverRush",
+      "ShowStopperActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_ShowStopperActive.DA_DataMod_ShowStopperActive",
+      "SingularityActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_SingularityActive.DA_DataMod_SingularityActive",
+      "StardollFullArmor": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_StardollFullArmor.DA_DataMod_StardollFullArmor",
+      "VermillionDanceActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_VermillionDanceActive.DA_DataMod_VermillionDanceActive",
+      "WindmillActive": "/Game/Pagoda/DataMod/Hinder/DA_DataMod_WindmillActive.DA_DataMod_WindmillActive"
+    }
+  }
 }

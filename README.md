@@ -27,7 +27,7 @@ without drifting over a full song. It pairs directly with the companion
 **[Marquee HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)** to deliver synced
 `.lrc` karaoke lyrics with optional Romaji/ASCII transliteration.
 
-> ✅ **Status — Verified In-Game (`v0.2.2`, Steam build `27311835` / `CL-37209`, UE `5.8.4`).** Tested on Windows 11 / Python 3.12 with **[Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud) `v0.5.0`** — beat-sync writes, `Meta.json` / `.bjpl` / `UserChallenges` schema parity, FMOD audio extraction, and built-in + imported synced `.lrc` lyrics verified in-game.
+> ✅ **Status — Verified In-Game (`v0.3.0`, Steam build `27311835` / `CL-37209`, UE `5.8.4`).** Tested on Windows 11 / Python 3.12 with **[Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud) `v0.5.0`** — beat-sync writes, native `DT_IncursionDefs` procedural challenges, `.bjpl` playlists, FMOD audio extraction, and built-in + imported synced `.lrc` lyrics verified in-game.
 
 ## Companion Mod
 
@@ -47,7 +47,7 @@ This tool works hand-in-hand with **[Marquee (`dadtool-marquee-hud`)](https://gi
   transliteration for imported songs, plus **FMOD-first timeline & splice extraction**
   (`.bank` + `.streams.bank`, including stereo `PCM16` stems, `WAIT`/`TLNB` trim-in offsets,
   and spliced Story / Boss Remix timelines) for built-in songs.
-- **Generates custom challenges** procedurally from audio spectral profiles and intensity curves.
+- **Generates custom challenges** procedurally with multi-feature musical-arc pacing (native UE `5.8.4` `DT_IncursionDefs` 19-enemy waves, `22` balanced arenas + color palettes, selective `ArenaSwap`, and curated Help/Hinder modifiers).
 - **Auto-builds playlists (`.bjpl`)** grouped by embedded album tags.
 - **Names songs automatically** via AcoustID audio fingerprinting (MusicBrainz majority vote),
   falling back to file tags and filename.
@@ -113,9 +113,9 @@ Run through the venv (or the bundled `dad.cmd` / `watch.cmd` launchers):
 | `playlist create "<name>" <terms…>` | create a playlist from song-name matches |
 | `playlist auto` | auto-create a playlist per album with 3+ songs (`--min N`, `--dry-run`) |
 | `playlist delete "<name>"` | delete a playlist |
-| `challenge plan "<song>"` | preview a procedural wave/difficulty plan (no write) |
-| `challenge generate "<song>"` | generate + write a Challenge (`--difficulty`, `--boss`/`--no-boss`, `--arena`) |
-| `challenge sync` | generate auto challenges for the whole library (`--purge`, `--dry-run`) |
+| `challenge plan "<song>"` | preview a procedural wave/difficulty plan (`--seed`, `--reseed`, no write) |
+| `challenge generate "<song>"` | generate + write a Challenge (`--difficulty`, `--boss`/`--no-boss`, `--arena`, `--seed`, `--reseed`) |
+| `challenge sync` | generate auto challenges for the whole library (`--purge`, `--seed`, `--reseed`, `--dry-run`) |
 | `watch` | daemon: auto-import audio dropped into `audio/pending/` (`--once`, `--interval N`) |
 | `lyrics <song>` \| `--all` \| `--queue` \| `--remap` | synced `.lrc` lyrics for Marquee (`--verify-sync`, `--apply`, `--fmod`, `--cache-fmod`, `--keys`, `--limit N`, `--offset N`, `--romaji`, `--purge`, `--retry-missing`, `--dry-run`) |
 | `normalize` | LUFS-normalize every `Audio.ogg` to −14 (`--force`) |
@@ -262,11 +262,11 @@ Playlists live in `Saved\Playlists\Playlist_<GUID>.bjpl` — Unreal's binary pro
 <details>
 <summary><b>Procedural challenges (UserChallenges)</b></summary>
 
-Generates custom challenges in `Saved\UserChallenges\<name>\Meta.json` directly from a song's
-spectral intensity profile and tempo:
+Generates custom challenges in `Saved\UserChallenges\<name>\Meta.json` (native UE `5.8.4` schema) directly from each track's audio features:
 
-- Sizes enemy waves (~8.5 s/wave target + 2-wave buffer) calibrated against playtest clear-time weights.
-- Picks arena, modifiers (such as `DoubleTime` — guarded below `175` BPM — or `EnemyIncreasedHealth`), and finale boss count automatically.
+- **Multi-feature parallel profiler:** Extracts RMS curve, high-band onset flux, unweighted spectral brightness, dynamic contrast, percussiveness, and composite drive (`challenge_profiles.json` v3).
+- **Musical-arc wave pacing & native `DT_IncursionDefs` roster:** Targets `~12 s/wave` + 3 Encore leeway waves, normalizing pre-boss clear time to `~78–85%` of song length (`1.5 s/reg`, `1.5×` Elite) so climax bosses land on the final chorus; emits native `nPCs` row handles across all 19 verified enemies (`Mosher`, `Mosher_Goober`, `Grunt`, `Grunt_Goober`, `Echo`, `Echo_Fire`, `Baton`, `Shield`, `MagicalGirl`, `DollClone`, Elites `Echo_Elite`/`Stardoll_Elite`/`Phantom_Partner`, `BouncerBoss`, and Idol Bosses `RebelBoss`/`DollBoss`/`ShredBoss`/`ProphetBoss`/`DancerBoss`), using grunt-forward rotating archetypes with Idol bias and selective `PagodaArcPatternData` formations (`{}` when unpatterned).
+- **22 balanced arenas, swaps, modifiers & determinism:** Matches songs across all 22 public UE `5.8.4` arenas + valid `arenaColorIndex` palettes, enables selective `arenaSwapSettings`, picks curated Help/Hinder modifiers (`DoubleTime` strictly `< 110` BPM and never `>= 175`), sets deterministic per-song `userChallengeId` + `--seed`/`--reseed` support, and writes readable ASCII descriptions.
 - `challenge generate`, `challenge sync --purge`, and automatic creation on import when `auto_generate_challenge: true`.
 
 </details>
