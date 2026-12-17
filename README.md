@@ -27,7 +27,7 @@ without drifting over a full song. It pairs directly with the companion
 **[Marquee HUD mod](https://github.com/sudravirodhin/dadtool-marquee-hud)** to deliver synced
 `.lrc` karaoke lyrics with optional Romaji/ASCII transliteration.
 
-> ✅ **Status — Verified In-Game (`v0.3.0`, Steam build `27311835` / `CL-37209`, UE `5.8.4`).** Tested on Windows 11 / Python 3.12 with **[Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud) `v0.5.0`** — beat-sync writes, native `DT_IncursionDefs` procedural challenges, `.bjpl` playlists, FMOD audio extraction, and built-in + imported synced `.lrc` lyrics verified in-game.
+> ✅ **Status — Verified In-Game (`v0.3.0`, Steam build `27436973` / `CL-37485` hotfix & `27311835` / `CL-37209`, UE `5.8.4`).** Tested on Windows 11 / Python 3.12 with **[Marquee](https://github.com/sudravirodhin/dadtool-marquee-hud) `v0.5.0`** — beat-sync writes, native `DT_IncursionDefs` procedural challenges, `.bjpl` playlists, FMOD audio extraction, and built-in + imported synced `.lrc` lyrics verified in-game.
 
 ## Companion Mod
 

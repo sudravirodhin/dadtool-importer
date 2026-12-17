@@ -2,7 +2,7 @@
 Raw specs: `FORMAT.md` (`107L`), `challenge_vocab.json` (`176L`), `dadtool/playlist.py` (`247L`), `dadtool/challenge.py` (`1388L`)
 
 ## 1. `FORMAT.md` Line Directory
-- `L7-10`: Validated baseline (`appid 3404260`, `27311835`, `CL-37209`, `2026-12-15`).
+- `L7-10`: Validated baseline (`appid 3404260`, `27436973`, `CL-37485`, `2026-12-16`).
 - `L12-30`: Beat-sync sidecar (`<Saved>\ImportedSongs\<uEAssetName>\Meta.json` + `Audio.ogg`). Not in `SaveGames\*.sav` GVAS files; `MusicFiles\` unused. Direct-write proven via Phase 1 A/B test.
 - `L32-68`: `Meta.json` schema/units — `tempo` float32/int BPM (default `120`); `customTempoSections` `[{tempo, startAbsoluteTime}]`; `beatOffset` **int ms** (`500` -> `0.500s`); `startSongOffset`/`endSongOffset` **float s**; `originalAudioFileHash` source MD5 (cache key, NOT `Audio.ogg`); `uEAssetName` folder name.
 - `L70-82`: `beatOffset` phase `(first_downbeat_s - start_time_s) % period * 1000` + section precedence note.

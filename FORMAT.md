@@ -5,9 +5,9 @@
 > change (see bottom).
 
 ## Game version this was validated against
-- Steam appid `3404260`, build id `27311835` (UE `5.8.4` upgrade; prior `23778631` / `CL-29112`, `26577163` / `CL-35298`)
-- Exe file version `++brainjar+release-CL-37209`
-- Validated 2026-12-15
+- Steam appid `3404260`, build id `27436973` (UE `5.8.4` hotfix; prior `23778631` / `CL-29112`, `26577163` / `CL-35298`, `27311835` / `CL-37209`)
+- Exe file version `++brainjar+release-CL-37485`
+- Validated 2026-12-16
 
 ## Where beat-sync data lives  (CONFIRMED)
 - Per-song sidecar: `<Saved>\ImportedSongs\<uEAssetName>\Meta.json`

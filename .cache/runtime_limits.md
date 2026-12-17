@@ -20,7 +20,7 @@ Sources: `dadtool/{paths,gamestate,writer,tracker,lyrics,metadata,analyzer,backu
 | `lyrics_cache_dir`, `lyrics_model` | Override Marquee `data\lyrics\` dir; Whisper model (`"large-v3"`) |
 | `lyrics_timing_model`, `transliterate_lyrics` | `"auto"`/`"file"`/`"subtract-start-offset"`; `true` -> Romaji/ASCII |
 | `soundtrack_dirs` | OST dir list for built-in ASR fallback |
-| `version_baseline` | `{steam_build_id, exe_file_version, captured}` — `27311835` / `CL-37209` (`2026-12-15`) |
+| `version_baseline` | `{steam_build_id, exe_file_version, captured}` — `27436973` / `CL-37485` (`2026-12-16`) |
 
 ## 2. Write Safety Gates & Caching
 - **Game-running guard** (`gamestate.py:24-49,101-107`): retries `tasklist /FO CSV /NH` 3× requiring `>= 5` lines (`MIN_PLAUSIBLE_PROCS=5`); matches `pagoda`/`deadasdisco`/`dead as disco` (not `Discord`). Prefer `gamestate.refuse_if_running()`.
